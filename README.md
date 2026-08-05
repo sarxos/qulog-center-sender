@@ -342,7 +342,7 @@ RFC 5424 incompatibilities were identified:
 * The `SD-ID` requirements defined in [Section 6.3.2.](https://datatracker.ietf.org/doc/html/rfc5424#section-6.3.2)
   are not met. The SD used by the QuLog Center is `qulog@event`, but the part after `@` character
   MUST be a private enterprise number as specified in
-  (Section 7.2.2.)[https://datatracker.ietf.org/doc/html/rfc5424#section-7.2.2]. When trying to use
+  [Section 7.2.2.](https://datatracker.ietf.org/doc/html/rfc5424#section-7.2.2). When trying to use
   `SD-ID` from QuLog Center, the `logger` utility refuses to accept data.
 * RFC 5424 allows the `TIMESTAMP` to contain nanoseconds, see
   [Section 6.2.3.1](https://datatracker.ietf.org/doc/html/rfc5424#section-6.2.3.1) but QuLog Center does not
