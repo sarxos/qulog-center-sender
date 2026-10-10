@@ -19,6 +19,7 @@
 //DEPS tools.jackson.core:jackson-databind:3.0.2
 
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.time.temporal.ChronoUnit.MICROS;
 import static java.time.temporal.ChronoUnit.SECONDS;
 import static java.util.Collections.emptyMap;
 import static java.util.function.Predicate.not;
@@ -42,6 +43,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -778,27 +780,22 @@ class qulog implements Callable<Integer> {
 
 	static OffsetDateTime getEventDateTime(final Map<String, Object> json) {
 
-		// The realtime timestamp from journal is in microseconds epoch time. We need to
-		// convert it to seconds epoch time.
+		// The realtime timestamp from journal is in microseconds epoch time. When it is
+		// not present (e.g. in test command), the current time is used instead.
 
-		final var micros = Optional
+		final var instant = Optional
 			.ofNullable(json.get("__REALTIME_TIMESTAMP"))
 			.map(Object::toString)
 			.map(Long::parseLong)
-			.orElseGet(System::currentTimeMillis);
+			.map(micros -> Instant.EPOCH.plus(micros, MICROS))
+			.orElseGet(Instant::now);
 
-		final long seconds = micros / 1_000_000;
+		// QuLog Center does not accept fractions of second, so truncate to seconds. The
+		// local zone is used so the offset is correct for the event instant (incl. DST).
 
-		final var now = OffsetDateTime.now();
-		final var instant = Instant.ofEpochSecond(seconds);
-		final var time = OffsetDateTime.ofInstant(instant, now.getOffset());
-		final var truncated = time.truncatedTo(SECONDS);
-
-		// We need truncated time without nanos as QuLog Center does not accept them. Here
-		// we do not set nanos at all, but let's truncate just in case if we decide to add
-		// nanos later on.
-
-		return truncated;
+		return OffsetDateTime
+			.ofInstant(instant, ZoneId.systemDefault())
+			.truncatedTo(SECONDS);
 	}
 
 	void log(final Object caller, final String message) {
