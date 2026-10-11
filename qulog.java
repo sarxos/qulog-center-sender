@@ -911,6 +911,12 @@ class qulog implements Callable<Integer> {
 
 		static final int VERSION = 1;
 
+		/**
+		 * Explicit RFC 5424 timestamp format. Do not use {@link OffsetDateTime#toString()} because
+		 * it omits seconds when they are zero, while RFC 5424 requires them.
+		 */
+		static final DateTimeFormatter TIMESTAMP_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX");
+
 		LogEntry(
 			final LogLevel level,
 			final OffsetDateTime datetime,
@@ -952,7 +958,7 @@ class qulog implements Callable<Integer> {
 			return structure
 				.replace("{pri}", Integer.toString(pri))
 				.replace("{version}", Integer.toString(version))
-				.replace("{timestamp}", datetime.toString())
+				.replace("{timestamp}", TIMESTAMP_FORMAT.format(datetime))
 				.replace("{hostname}", hostname)
 				.replace("{proc_name}", processName)
 				.replace("{proc_id}", Long.toString(processId))
