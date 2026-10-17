@@ -729,13 +729,17 @@ class qulog implements Callable<Integer> {
 			final var local = socket.getLocalAddress();
 			final var ip = getLocalIpAddressFrom(local);
 
-			final var hostname = Optional
-				.ofNullable(optHostname)
-				.orElse(getLocalHostname());
+			// Detect hostname and MAC only when they are not given in options. The MAC
+			// detection fails on interfaces without hardware address (e.g. loopback), so
+			// the --mac option must skip it.
 
-			final var mac = Optional
-				.ofNullable(optMacAddress)
-				.orElse(getLocalMacAddressFrom(local));
+			final var hostname = optHostname != null
+				? optHostname
+				: getLocalHostname();
+
+			final var mac = optMacAddress != null
+				? optMacAddress
+				: getLocalMacAddressFrom(local);
 
 			return new LogSource(name, ip, mac, hostname);
 		}
