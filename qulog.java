@@ -24,6 +24,7 @@ import static java.time.temporal.ChronoUnit.SECONDS;
 import static java.util.Collections.emptyMap;
 import static java.util.function.Predicate.not;
 import static java.util.stream.Collectors.joining;
+import static picocli.CommandLine.executeHelpRequest;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -82,16 +83,17 @@ import tools.jackson.databind.ObjectMapper;
  */
 @Command(
 	name = "qulog",
-	version = "qulog 0.1",
+	version = qulog.VERSION,
 	description = "Sends logs to QNAP NAS QuLog Center via TCP.",
 	defaultValueProvider = ConfigFileDefaultValueProvider.class,
-	mixinStandardHelpOptions = true,
 	sortOptions = false,
 	subcommands = {
 		qulog.test.class,
 		qulog.journal.class,
 	})
 class qulog implements Callable<Integer> {
+
+	static final String VERSION = "qulog 0.2";
 
 	private static final IExecutionStrategy LAST_CMD = new CommandLine.RunLast();
 	private static final DateTimeFormatter VERBOSE_DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
@@ -198,6 +200,26 @@ class qulog implements Callable<Integer> {
 		scope = ScopeType.INHERIT)
 	private boolean optVerbose;
 
+	// The standard help options from picocli (mixinStandardHelpOptions) cannot be used, because
+	// their "-h" short name conflicts with "-h" of the --host option. The help option has only
+	// the long name for this reason.
+
+	@Option(
+		order = 7,
+		names = { "--help" },
+		usageHelp = true,
+		description = "Show help message and exit.",
+		scope = ScopeType.INHERIT)
+	private boolean optHelp;
+
+	@Option(
+		order = 8,
+		names = { "-V", "--version" },
+		versionHelp = true,
+		description = "Print version information and exit.",
+		scope = ScopeType.INHERIT)
+	private boolean optVersion;
+
 	// internal stuff
 
 	private InetSocketAddress quLogSecketAddress;
@@ -205,17 +227,23 @@ class qulog implements Callable<Integer> {
 	private LogSource source;
 
 	void main(final String... args) {
+		System.exit(newCommandLine().execute(args));
+	}
 
+	static CommandLine newCommandLine() {
 		final var cmd = new qulog();
-		final var cli = new CommandLine(cmd);
-		final var exitCode = cli
-			.setExecutionStrategy(cmd::doInitBeforeExecution)
-			.execute(args);
-
-		System.exit(exitCode);
+		return new CommandLine(cmd).setExecutionStrategy(cmd::doInitBeforeExecution);
 	}
 
 	private int doInitBeforeExecution(final ParseResult args) {
+
+		// Help and version do not need the connection to the Log Receiver, so print them
+		// before the init.
+
+		final var helpExitCode = executeHelpRequest(args);
+		if (helpExitCode != null) {
+			return helpExitCode;
+		}
 
 		try {
 			init();
@@ -240,6 +268,7 @@ class qulog implements Callable<Integer> {
 
 	@Command(
 		name = "journal",
+		version = qulog.VERSION,
 		header = "Filter and forward Journal logs to QuLog Center.",
 		sortOptions = false,
 		descriptionHeading = "%nDescription:%n%n",
@@ -588,6 +617,7 @@ class qulog implements Callable<Integer> {
 
 	@Command(
 		name = "test",
+		version = qulog.VERSION,
 		sortOptions = false,
 		header = "Send test log entry to QuLog Center.",
 		description = "Send test log entry to QuLog Center.")
