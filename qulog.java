@@ -103,9 +103,6 @@ class qulog implements Callable<Integer> {
 
 	private static final String DEFAULT_LOG_RECEIVER_PORT = "1514";
 
-	private static final String QL_SD_APP_ID_PREFIX = "QLSA-";
-	private static final String QL_SD_CAT_ID_PREFIX = "QLSC-";
-
 	private static final int SOCKET_TIMEOUT_MS = 3000;
 
 	// CLI args
@@ -817,245 +814,249 @@ class qulog implements Callable<Integer> {
 	static OffsetDateTime getEventDateTime() {
 		return getEventDateTime(emptyMap());
 	}
+}
 
-	record LogSource(
-		String name,
-		String ip,
-		String mac,
-		String hostname) {
+record LogSource(
+	String name,
+	String ip,
+	String mac,
+	String hostname) {
 
-		LogSource {
-			mac = mac.toLowerCase();
-		}
+	LogSource {
+		mac = mac.toLowerCase();
+	}
+}
+
+record LogApplication(
+	String name,
+	String id,
+	String procName,
+	long procId) {
+
+	private static final String ID_PREFIX = "QLSA-";
+
+	LogApplication(final String name, final String procName) {
+		this(name, procName, ProcessHandle.current().pid());
 	}
 
-	record LogApplication(
-		String name,
-		String id,
-		String procName,
-		long procId) {
-
-		LogApplication(final String name, final String procName) {
-			this(name, procName, ProcessHandle.current().pid());
-		}
-
-		LogApplication(final String name, final String procName, final long procId) {
-			this(name, QL_SD_APP_ID_PREFIX + getShortId(name), procName, procId);
-		}
+	LogApplication(final String name, final String procName, final long procId) {
+		this(name, ID_PREFIX + qulog.getShortId(name), procName, procId);
 	}
+}
 
-	record LogCategory(
-		String name,
-		String id) {
+record LogCategory(
+	String name,
+	String id) {
 
-		LogCategory(final String name) {
-			this(name, QL_SD_CAT_ID_PREFIX + getShortId(name));
-		}
+	private static final String ID_PREFIX = "QLSC-";
+
+	LogCategory(final String name) {
+		this(name, ID_PREFIX + qulog.getShortId(name));
+	}
+}
+
+/**
+ * Structured Data (SD) in Syslog message as per RFC 5424 and QuLog Center requirements. Note that
+ * the SD ID is always "qulog@event" and it's not compliant with RFC 5424 Section 6.3.2. which
+ * requires that SD ID contains a valid enterprise number after "@". QuLog Center seems to ignore
+ * this requirement and uses "event" instead of o valid number.
+ * 
+ * @see https://datatracker.ietf.org/doc/html/rfc5424#section-6.3
+ */
+record LogStructuredData(
+	LogSource source,
+	LogApplication application,
+	LogCategory category,
+	String user,
+	UUID messageId) {
+
+	@Override
+	public String toString() {
+
+		final var structure = """
+			[qulog@event \
+			ip="{ip}" mac="{mac}" \
+			user="{user}" \
+			source="{source_name}" \
+			computer="{hostname}" \
+			application="{app_name}" \
+			application_id="{app_id}" \
+			category="{cat_name}" \
+			category_id="{cat_id}" \
+			message_id="{msg_id}" \
+			extra_data="" \
+			client_id="" \
+			client_app="" \
+			client_agent=""]""";
+
+		return structure
+			.replace("{ip}", source.ip())
+			.replace("{mac}", source.mac())
+			.replace("{user}", user)
+			.replace("{source_name}", source.name())
+			.replace("{hostname}", source.hostname())
+			.replace("{app_name}", application.name())
+			.replace("{app_id}", application.id())
+			.replace("{cat_name}", category.name())
+			.replace("{cat_id}", category.id())
+			.replace("{msg_id}", messageId.toString());
+	}
+}
+
+record LogEntry(
+	int pri,
+	int version,
+	OffsetDateTime datetime,
+	String hostname,
+	String applicationName,
+	String processName,
+	long processId,
+	String message,
+	UUID messageId,
+	LogStructuredData sd) {
+
+	static final int VERSION = 1;
+
+	/**
+	 * Explicit RFC 5424 timestamp format. Do not use {@link OffsetDateTime#toString()} because it
+	 * omits seconds when they are zero, while RFC 5424 requires them.
+	 */
+	static final DateTimeFormatter TIMESTAMP_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX");
+
+	LogEntry(
+		final LogLevel level,
+		final OffsetDateTime datetime,
+		final LogSource local,
+		final LogApplication app,
+		final LogStructuredData sd,
+		final String msg,
+		final UUID msgId) {
+
+		this(level.pri, VERSION, trunc(datetime), local.hostname(), app.name(),
+			app.procName(),
+			app.procId(), msg, msgId, sd);
 	}
 
 	/**
-	 * Structured Data (SD) in Syslog message as per RFC 5424 and QuLog Center requirements. Note
-	 * that the SD ID is always "qulog@event" and it's not compliant with RFC 5424 Section 6.3.2.
-	 * which requires that SD ID contains a valid enterprise number after "@". QuLog Center seems to
-	 * ignore this requirement and uses "event" instead of o valid number.
-	 * 
-	 * @see https://datatracker.ietf.org/doc/html/rfc5424#section-6.3
+	 * RFC 5424 allows the timestamp to contain nanoseconds but QuLog Center does not seem to accept
+	 * them. Therefore we truncate the datetime to seconds.
+	 *
+	 * @param datetime the original datetime
+	 * @return truncated datetime without nanos
 	 */
-	record LogStructuredData(
-		LogSource source,
-		LogApplication application,
-		LogCategory category,
-		String user,
-		UUID messageId) {
-
-		@Override
-		public String toString() {
-
-			final var structure = """
-				[qulog@event \
-				ip="{ip}" mac="{mac}" \
-				user="{user}" \
-				source="{source_name}" \
-				computer="{hostname}" \
-				application="{app_name}" \
-				application_id="{app_id}" \
-				category="{cat_name}" \
-				category_id="{cat_id}" \
-				message_id="{msg_id}" \
-				extra_data="" \
-				client_id="" \
-				client_app="" \
-				client_agent=""]""";
-
-			return structure
-				.replace("{ip}", source.ip())
-				.replace("{mac}", source.mac())
-				.replace("{user}", user)
-				.replace("{source_name}", source.name())
-				.replace("{hostname}", source.hostname())
-				.replace("{app_name}", application.name())
-				.replace("{app_id}", application.id())
-				.replace("{cat_name}", category.name())
-				.replace("{cat_id}", category.id())
-				.replace("{msg_id}", messageId.toString());
-		}
+	private static OffsetDateTime trunc(final OffsetDateTime datetime) {
+		return datetime.truncatedTo(SECONDS);
 	}
 
-	record LogEntry(
-		int pri,
-		int version,
-		OffsetDateTime datetime,
-		String hostname,
-		String applicationName,
-		String processName,
-		long processId,
-		String message,
-		UUID messageId,
-		LogStructuredData sd) {
+	@Override
+	public String toString() {
 
-		static final int VERSION = 1;
+		final var structure = """
+			<{pri}>{version} \
+			{timestamp} \
+			{hostname} \
+			{proc_name} \
+			{proc_id} \
+			{msg_id} \
+			{sd} \
+			{message}\n""";
 
-		/**
-		 * Explicit RFC 5424 timestamp format. Do not use {@link OffsetDateTime#toString()} because
-		 * it omits seconds when they are zero, while RFC 5424 requires them.
-		 */
-		static final DateTimeFormatter TIMESTAMP_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX");
-
-		LogEntry(
-			final LogLevel level,
-			final OffsetDateTime datetime,
-			final LogSource local,
-			final LogApplication app,
-			final LogStructuredData sd,
-			final String msg,
-			final UUID msgId) {
-
-			this(level.pri, VERSION, trunc(datetime), local.hostname(), app.name(),
-				app.procName(),
-				app.procId(), msg, msgId, sd);
-		}
-
-		/**
-		 * RFC 5424 allows the timestamp to contain nanoseconds but QuLog Center does not seem to
-		 * accept them. Therefore we truncate the datetime to seconds.
-		 *
-		 * @param datetime the original datetime
-		 * @return truncated datetime without nanos
-		 */
-		private static OffsetDateTime trunc(final OffsetDateTime datetime) {
-			return datetime.truncatedTo(SECONDS);
-		}
-
-		@Override
-		public String toString() {
-
-			final var structure = """
-				<{pri}>{version} \
-				{timestamp} \
-				{hostname} \
-				{proc_name} \
-				{proc_id} \
-				{msg_id} \
-				{sd} \
-				{message}\n""";
-
-			return structure
-				.replace("{pri}", Integer.toString(pri))
-				.replace("{version}", Integer.toString(version))
-				.replace("{timestamp}", TIMESTAMP_FORMAT.format(datetime))
-				.replace("{hostname}", hostname)
-				.replace("{proc_name}", processName)
-				.replace("{proc_id}", Long.toString(processId))
-				.replace("{msg_id}", messageId.toString())
-				.replace("{sd}", sd.toString())
-				.replace("{message}", message);
-		}
+		return structure
+			.replace("{pri}", Integer.toString(pri))
+			.replace("{version}", Integer.toString(version))
+			.replace("{timestamp}", TIMESTAMP_FORMAT.format(datetime))
+			.replace("{hostname}", hostname)
+			.replace("{proc_name}", processName)
+			.replace("{proc_id}", Long.toString(processId))
+			.replace("{msg_id}", messageId.toString())
+			.replace("{sd}", sd.toString())
+			.replace("{message}", message);
 	}
+}
 
-	static class LogLevelConverter implements ITypeConverter<LogLevel> {
+class LogLevelConverter implements ITypeConverter<LogLevel> {
 
-		@Override
-		public LogLevel convert(final String value) {
-			return Optional.ofNullable(value)
-				.map(String::trim)
-				.map(String::toUpperCase)
-				.map(LogLevel::valueOf)
-				.orElseThrow(() -> new IllegalArgumentException("Invalid log level: " + value));
-		}
+	@Override
+	public LogLevel convert(final String value) {
+		return Optional.ofNullable(value)
+			.map(String::trim)
+			.map(String::toUpperCase)
+			.map(LogLevel::valueOf)
+			.orElseThrow(() -> new IllegalArgumentException("Invalid log level: " + value));
 	}
+}
 
-	/**
-	 * The log facility numerical codes as per RFC 5424. The facility code ranges between 0 and 23
-	 * but, unfortunately, QuLog Center Log Receiver seems to support only the "user-level" messages
-	 * facility. All log entries with a different facility code are silently discarded and will not
-	 * appear in QuLog Center.
-	 * 
-	 * @see https://datatracker.ietf.org/doc/html/rfc5424#section-6.2.1
-	 */
-	enum LogFacility {
+/**
+ * The log facility numerical codes as per RFC 5424. The facility code ranges between 0 and 23 but,
+ * unfortunately, QuLog Center Log Receiver seems to support only the "user-level" messages
+ * facility. All log entries with a different facility code are silently discarded and will not
+ * appear in QuLog Center.
+ * 
+ * @see https://datatracker.ietf.org/doc/html/rfc5424#section-6.2.1
+ */
+enum LogFacility {
 
-		USER_LEVEL(1);
+	USER_LEVEL(1);
 
-		final int code;
+	final int code;
 
-		LogFacility(final int code) {
-			this.code = code;
-		}
+	LogFacility(final int code) {
+		this.code = code;
 	}
+}
 
-	/**
-	 * The log severity levels as per RFC 5424. The severity code ranges from 0 (Emergency) to 7
-	 * (Debug). Unfortunately, QuLog Center Log Receiver seems to support only Informational (6),
-	 * Warning (4) and Error (3) levels. All log entries with a different severity level are
-	 * silently discarded and will not appear in QuLog Center.
-	 * 
-	 * @see https://datatracker.ietf.org/doc/html/rfc5424#section-6.2.1
-	 */
-	enum LogSeverity {
+/**
+ * The log severity levels as per RFC 5424. The severity code ranges from 0 (Emergency) to 7
+ * (Debug). Unfortunately, QuLog Center Log Receiver seems to support only Informational (6),
+ * Warning (4) and Error (3) levels. All log entries with a different severity level are silently
+ * discarded and will not appear in QuLog Center.
+ * 
+ * @see https://datatracker.ietf.org/doc/html/rfc5424#section-6.2.1
+ */
+enum LogSeverity {
 
-		INFORMATIONAL(6),
-		WARNING(4),
-		ERROR(3);
+	INFORMATIONAL(6),
+	WARNING(4),
+	ERROR(3);
 
-		final int code;
+	final int code;
 
-		LogSeverity(final int code) {
-			this.code = code;
-		}
+	LogSeverity(final int code) {
+		this.code = code;
 	}
+}
 
-	/**
-	 * Internal log levels combining facility and severity as per RFC 5424. This is used to compute
-	 * the final PRI value in the syslog message.
-	 * 
-	 * @see https://datatracker.ietf.org/doc/html/rfc5424#section-6.2.1
-	 */
-	enum LogLevel {
+/**
+ * Internal log levels combining facility and severity as per RFC 5424. This is used to compute the
+ * final PRI value in the syslog message.
+ * 
+ * @see https://datatracker.ietf.org/doc/html/rfc5424#section-6.2.1
+ */
+enum LogLevel {
 
-		INFO(LogFacility.USER_LEVEL, LogSeverity.INFORMATIONAL),
-		WARNING(LogFacility.USER_LEVEL, LogSeverity.WARNING),
-		ERROR(LogFacility.USER_LEVEL, LogSeverity.ERROR);
+	INFO(LogFacility.USER_LEVEL, LogSeverity.INFORMATIONAL),
+	WARNING(LogFacility.USER_LEVEL, LogSeverity.WARNING),
+	ERROR(LogFacility.USER_LEVEL, LogSeverity.ERROR);
 
-		final int pri;
+	final int pri;
 
-		LogLevel(final LogFacility facility, final LogSeverity severity) {
-			final var fac = facility.code;
-			final var sev = severity.code;
-			this.pri = fac * 8 + sev;
-		}
+	LogLevel(final LogFacility facility, final LogSeverity severity) {
+		final var fac = facility.code;
+		final var sev = severity.code;
+		this.pri = fac * 8 + sev;
 	}
+}
 
-	/**
-	 * Used by picocli to list log level candidates in CLI.
-	 */
-	@SuppressWarnings("serial")
-	static class LogLevelCandidates extends ArrayList<String> {
-		LogLevelCandidates() {
-			super(Arrays
-				.stream(LogLevel.values())
-				.map(Enum::name)
-				.toList());
-		}
+/**
+ * Used by picocli to list log level candidates in CLI.
+ */
+@SuppressWarnings("serial")
+class LogLevelCandidates extends ArrayList<String> {
+	LogLevelCandidates() {
+		super(Arrays
+			.stream(LogLevel.values())
+			.map(Enum::name)
+			.toList());
 	}
 }
 
