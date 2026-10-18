@@ -7,12 +7,15 @@
 //DEPS org.junit.platform:junit-platform-console-standalone:1.11.4
 //DEPS org.assertj:assertj-core:3.27.3
 
+import static java.time.temporal.ChronoUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Map;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Nested;
@@ -53,24 +56,53 @@ class qulogTest {
 		return new Result(exitCode, out.toString(), err.toString());
 	}
 
+	/**
+	 * Create a parsed journal entry with one field, in the same form as qulog gets it from the
+	 * JSON parser.
+	 */
+	static Map<String, Object> json(final String key, final Object value) {
+		return Map.of(key, value);
+	}
+
 	@Nested
 	class LogEntryFormat {
 
-		@Test
-		void test_logEntryIsFormattedAsSyslogFrame() {
+		/**
+		 * Create a log entry with fixed test values, except the date and time.
+		 */
+		LogEntry newLogEntry(final OffsetDateTime datetime, final UUID messageId) {
 
 			final var source = new LogSource("Test", "10.0.0.1", "AA:BB:CC:DD:EE:FF", "host");
 			final var application = new LogApplication("App", "proc", 123);
 			final var category = new LogCategory("Cat");
+			final var sd = new LogStructuredData(source, application, category, "user", messageId);
+
+			return new LogEntry(LogLevel.INFO, datetime, source, application, sd, "hello", messageId);
+		}
+
+		@Test
+		void test_logEntryIsFormattedAsSyslogFrame() {
+
+			final var messageId = UUID.randomUUID();
+			final var datetime = OffsetDateTime.of(2025, 7, 1, 11, 22, 33, 0, ZoneOffset.ofHours(2));
+			final var entry = newLogEntry(datetime, messageId);
+			final var frame = entry.toString();
+
+			assertThat(frame)
+				.startsWith("<14>1 2025-07-01T11:22:33+02:00 host proc 123 " + messageId + " [qulog@event ")
+				.endsWith("] hello\n");
+		}
+
+		@Test
+		void test_timestampHasSecondsWhenSecondsAreZero() {
+
 			final var messageId = UUID.randomUUID();
 			final var datetime = OffsetDateTime.of(2025, 7, 1, 11, 0, 0, 0, ZoneOffset.ofHours(2));
+			final var entry = newLogEntry(datetime, messageId);
+			final var frame = entry.toString();
 
-			final var sd = new LogStructuredData(source, application, category, "user", messageId);
-			final var entry = new LogEntry(LogLevel.INFO, datetime, source, application, sd, "hello", messageId);
-
-			assertThat(entry.toString())
-				.startsWith("<14>1 2025-07-01T11:00:00+02:00 host proc 123 " + messageId + " [qulog@event ")
-				.endsWith("] hello\n");
+			assertThat(frame)
+				.startsWith("<14>1 2025-07-01T11:00:00+02:00 ");
 		}
 	}
 
@@ -143,6 +175,31 @@ class qulogTest {
 				.isZero();
 			assertThat(result.out())
 				.isEqualToNormalizingNewlines(qulog.VERSION + "\n");
+		}
+	}
+
+	@Nested
+	class EventDateTime {
+
+		@Test
+		void test_eventDateTimeIsCurrentTimeWhenJournalTimestampIsMissing() {
+
+			final var before = Instant.now().truncatedTo(SECONDS);
+			final var datetime = qulog.getEventDateTime();
+			final var after = Instant.now();
+
+			assertThat(datetime.toInstant())
+				.isBetween(before, after);
+		}
+
+		@Test
+		void test_eventDateTimeIsReadFromJournalTimestamp() {
+
+			final var json = json("__REALTIME_TIMESTAMP", "1763028417356088");
+			final var datetime = qulog.getEventDateTime(json);
+
+			assertThat(datetime.toInstant())
+				.isEqualTo(Instant.parse("2025-11-13T10:06:57Z"));
 		}
 	}
 }
