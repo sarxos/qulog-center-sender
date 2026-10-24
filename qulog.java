@@ -67,12 +67,14 @@ import picocli.CommandLine.IDefaultValueProvider;
 import picocli.CommandLine.IExecutionStrategy;
 import picocli.CommandLine.ITypeConverter;
 import picocli.CommandLine.Model.ArgSpec;
+import picocli.CommandLine.Model.CommandSpec;
 import picocli.CommandLine.Model.OptionSpec;
 import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
 import picocli.CommandLine.ParentCommand;
 import picocli.CommandLine.ParseResult;
 import picocli.CommandLine.ScopeType;
+import picocli.CommandLine.Spec;
 import tools.jackson.databind.ObjectMapper;
 
 
@@ -219,6 +221,16 @@ class qulog implements Callable<Integer> {
 		description = "Print version information and exit.",
 		scope = ScopeType.INHERIT)
 	private boolean optVersion;
+
+	/**
+	 * Command specification injected by picocli. It gives access to the {@link CommandLine}
+	 * instance, so {@link #error(Object, String, Exception)} writes errors to its error stream
+	 * ({@link CommandLine#getErr()}) instead of directly to {@link System#err}. By default it is
+	 * the standard error output, but tests can replace it with {@link CommandLine#setErr} and check
+	 * the printed errors.
+	 */
+	@Spec
+	private CommandSpec spec;
 
 	// internal stuff
 
@@ -368,7 +380,11 @@ class qulog implements Callable<Integer> {
 				parent.log(this, "Loaded rules file " + rulesFilePath);
 
 				while ((line = stdin.readLine()) != null) {
-					process(rules, line);
+					try {
+						process(rules, line);
+					} catch (Exception e) {
+						parent.error(this, "Failed to process journal entry", e);
+					}
 				}
 			} catch (IOException e) {
 				throw new RuntimeException(e);
@@ -414,11 +430,7 @@ class qulog implements Callable<Integer> {
 			final var sd = new LogStructuredData(source, application, category, userName, messageId);
 			final var entry = new LogEntry(logLevel, datetime, source, application, sd, resultMessage, messageId);
 
-			try {
-				parent.send(entry, address);
-			} catch (IOException e) {
-				throw new RuntimeException(e);
-			}
+			parent.send(entry, address);
 		}
 
 		private static String getMessage(final String journalMessage, final Value result) {
@@ -794,6 +806,25 @@ class qulog implements Callable<Integer> {
 		final var clazz = caller.getClass().getSimpleName();
 
 		System.out.println(date + " [" + clazz + "] " + message);
+	}
+
+	/**
+	 * Print the error to the command line error stream. The stack trace is printed only in the
+	 * verbose mode.
+	 */
+	void error(final Object caller, final String message, final Exception e) {
+
+		final var date = VERBOSE_DATE_FORMAT.format(LocalDateTime.now());
+		final var clazz = caller.getClass().getSimpleName();
+		final var err = spec.commandLine().getErr();
+
+		err.println(date + " [" + clazz + "] " + message + ": " + e.getMessage());
+
+		if (optVerbose) {
+			e.printStackTrace(err);
+		}
+
+		err.flush();
 	}
 
 	static OffsetDateTime getEventDateTime() {

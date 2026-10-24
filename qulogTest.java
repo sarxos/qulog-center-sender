@@ -7,21 +7,30 @@
 //DEPS org.junit.platform:junit-platform-console-standalone:1.11.4
 //DEPS org.assertj:assertj-core:3.27.3
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.time.temporal.ChronoUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.platform.console.ConsoleLauncher;
 
 import picocli.CommandLine.Help;
@@ -37,8 +46,7 @@ class qulogTest {
 	/**
 	 * Exit code and captured output of the command line execution.
 	 */
-	record Result(int exitCode, String out, String err) {
-	}
+	record Result(int exitCode, String out, String err) {}
 
 	/**
 	 * Execute the command line with given arguments and capture its output. ANSI colors are
@@ -56,6 +64,74 @@ class qulogTest {
 			.execute(args);
 
 		return new Result(exitCode, out.toString(), err.toString());
+	}
+
+	/**
+	 * Execute the command line the same as {@link #execute(String...)}, but with the given text as
+	 * the standard input.
+	 */
+	static Result executeWithStdin(final String stdin, final String... args) {
+
+		final var originalStdin = System.in;
+		final var input = new ByteArrayInputStream(stdin.getBytes(UTF_8));
+
+		System.setIn(input);
+
+		try {
+			return execute(args);
+		} finally {
+			System.setIn(originalStdin);
+		}
+	}
+
+	/**
+	 * Fake QuLog Center Log Receiver. It listens on a free local TCP port and collects all received
+	 * syslog frames. Read the frames after {@link #close()}, so all of them are received.
+	 */
+	static class LogReceiver implements AutoCloseable {
+
+		private final ServerSocket server;
+		private final List<String> frames = new CopyOnWriteArrayList<>();
+		private final Thread thread;
+
+		LogReceiver() throws IOException {
+			server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+			thread = new Thread(this::receive, "log-receiver");
+			thread.start();
+		}
+
+		int port() {
+			return server.getLocalPort();
+		}
+
+		List<String> frames() {
+			return frames;
+		}
+
+		private void receive() {
+			while (!server.isClosed()) {
+				try (
+					final var socket = server.accept();
+					final var in = socket.getInputStream()) {
+
+					final var frame = new String(in.readAllBytes(), UTF_8);
+
+					if (!frame.isEmpty()) {
+						// connection without data is from qulog init
+						frames.add(frame);
+					}
+
+				} catch (IOException e) {
+					// server socket closed
+				}
+			}
+		}
+
+		@Override
+		public void close() throws Exception {
+			server.close();
+			thread.join();
+		}
 	}
 
 	/**
@@ -287,6 +363,59 @@ class qulogTest {
 				assertThat(hasMessage)
 					.isFalse();
 			}
+		}
+	}
+
+	@Nested
+	class JournalCommand {
+
+		@TempDir
+		Path tempDir;
+
+		@Test
+		void test_errorInOneEntryDoesNotStopProcessing() throws Exception {
+
+			final var rulesFile = tempDir.resolve("rules.js");
+			Files.writeString(rulesFile, """
+				function filter() {
+				  if ($LOG.MESSAGE == 'second') {
+				    throw new Error('rule failed');
+				  }
+				  return { application: 'App' };
+				}
+				""");
+
+			final var stdin = """
+				{"MESSAGE":"first","_PID":"1"}
+				{"MESSAGE":"second","_PID":"2"}
+				{"MESSAGE":"third","_PID":"3"}
+				""";
+
+			final var receiver = new LogReceiver();
+			final var port = Integer.toString(receiver.port());
+			final var result = executeWithStdin(stdin,
+				"journal",
+				"-s", "Test",
+				"-h", "127.0.0.1",
+				"-p", port,
+				"--mac", "AA:BB:CC:DD:EE:FF",
+				"-r", rulesFile.toString());
+
+			receiver.close();
+
+			assertThat(result.exitCode())
+				.isZero();
+			assertThat(result.err())
+				.contains("Failed to process journal entry")
+				.contains("rule failed");
+			final var frames = receiver.frames();
+
+			assertThat(frames)
+				.hasSize(2);
+			assertThat(frames.get(0))
+				.endsWith("] first\n");
+			assertThat(frames.get(1))
+				.endsWith("] third\n");
 		}
 	}
 }
