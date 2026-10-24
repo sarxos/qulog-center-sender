@@ -66,11 +66,18 @@ function filter() {
 
   if (isSudo($LOG)) {
     const sudo = parseSudoMessage($LOG.MESSAGE);
-    const failure = !!sudo.failure;
     const result = {
       application: "Sudo",
       category: CAT_USER_ACCESS,
     };
+    if (!sudo) {
+      // message in unknown format, send the original journal message
+      return {
+        ...result,
+        level: WARNING,
+      };
+    }
+    const failure = !!sudo.failure;
     return {
       ...result,
       level: failure ? ERROR : WARNING,
@@ -122,20 +129,19 @@ function filter() {
 
 // "MESSAGE" : "New session 1 of user test."
 function isUserLogin(log) {
-  return isLogindEvent(log) && log.MESSAGE.startsWith("New session");
+  return isLogindEvent(log) && log.MESSAGE?.startsWith("New session");
 }
 
 // "MESSAGE" : "Session 2 logged out. Waiting for processes to exit."
 function isUserLogout(log) {
-  return isLogindEvent(log) && log.MESSAGE.startsWith("Removed session");
+  return isLogindEvent(log) && log.MESSAGE?.startsWith("Removed session");
 }
 
 /**
  * Is log created by systemd-logind.
  */
 function isLogindEvent(log) {
-  return log &&
-    log._COMM == 'systemd-logind' && 
+  return log?._COMM == 'systemd-logind' &&
     log.USER_ID;
 }
 
@@ -143,28 +149,27 @@ function isLogindEvent(log) {
 function isNPMComposeStartup(log) {
   return isNPMComposeEvent(log) &&
     log.JOB_TYPE == "start" && 
-    log.MESSAGE.startsWith("Finished npm-compose.service");
+    log.MESSAGE?.startsWith("Finished npm-compose.service");
 }
 
 function isNPMComposeStartupFailure(log) {
   return isNPMComposeEvent(log) &&
     log.JOB_TYPE == "start" && 
-    log.MESSAGE.startsWith("Failed to start npm-compose.service");
+    log.MESSAGE?.startsWith("Failed to start npm-compose.service");
 }
 
 // "MESSAGE" : "Stopped npm-compose.service - Rootless Docker Compose for Nginx Proxy Manager.",
 function isNPMComposeShutdown(log) {
   return isNPMComposeEvent(log) &&
     log.JOB_TYPE == "stop" &&
-    log.MESSAGE.startsWith("Stopped npm-compose.service");
+    log.MESSAGE?.startsWith("Stopped npm-compose.service");
 }
 
 /**
  * Is log created by npm-compose.service.
  */
 function isNPMComposeEvent(log) {
-  return log &&
-    log._COMM == 'systemd' &&
+  return log?._COMM == 'systemd' &&
     log.USER_UNIT == 'npm-compose.service';
 }
 
@@ -172,23 +177,25 @@ function isNPMComposeEvent(log) {
  * Is log created by sudo command invocation.
  */
 function isSudo(log) {
-  return log &&
-    log._COMM == 'sudo' &&
+  return log?._COMM == 'sudo' &&
     log._CMDLINE &&
-    log.MESSAGE &&
-    log.MESSAGE.includes("TTY") &&
-    log.MESSAGE.includes("PWD") &&
-    log.MESSAGE.includes("USER") &&
-    log.MESSAGE.includes("COMMAND");
+    log.MESSAGE?.includes("TTY") &&
+    log.MESSAGE?.includes("PWD") &&
+    log.MESSAGE?.includes("USER") &&
+    log.MESSAGE?.includes("COMMAND");
 }
 
 /**
- * Extracts details from sudo MESSAGE field.
+ * Extracts details from sudo MESSAGE field. Returns null when the message has unknown format.
  */
 function parseSudoMessage(message) {
-  const s = message.trim();
+  const s = (message ?? '').trim();
   const regex = /^(\S+)\s*:\s*(?:([^;]+?)\s*;\s*)?TTY=(\S+)\s*;\s*PWD=(\S+)\s*;\s*USER=(\S+)\s*;\s*COMMAND=(.+)$/;
-  const [ , caller, failure, tty, pwd, user, cmd ] = s.match(regex);
+  const match = s.match(regex);
+  if (!match) {
+    return null;
+  }
+  const [ , caller, failure, tty, pwd, user, cmd ] = match;
   return { 
     caller, // by whom sudo was called
     failure, // reason for sudo failure 
@@ -203,8 +210,7 @@ function parseSudoMessage(message) {
  * Is log created by ssh service.
  */
 function isSSHEvent(log) {
-  return log &&
-    log._COMM == 'sshd-session' &&
+  return log?._COMM == 'sshd-session' &&
     log._SYSTEMD_UNIT == 'ssh.service';
 }
 
@@ -213,18 +219,17 @@ function isSSHEvent(log) {
  */
 function isSSHFailedEvent(log) {
   return isSSHEvent(log) && (
-    log.MESSAGE.startsWith("Invalid user") ||
-    log.MESSAGE.startsWith("Failed password") ||
-    log.MESSAGE.startsWith("Failed publickey"));
+    log.MESSAGE?.startsWith("Invalid user") ||
+    log.MESSAGE?.startsWith("Failed password") ||
+    log.MESSAGE?.startsWith("Failed publickey"));
 }
 
 function isBackupEvent(log) {
-  return log && log.SYSLOG_IDENTIFIER == 'backup.sh';
+  return log?.SYSLOG_IDENTIFIER == 'backup.sh';
 }
 
 function isFireholEvent(log) {
-  return log && (
-    log._SYSTEMD_UNIT == 'firehol.service' ||
-    log.UNIT == 'firehol.service' ||
-    (log.SYSLOG_IDENTIFIER && log.SYSLOG_IDENTIFIER.toLowerCase() == 'firehol'));
+  return log?._SYSTEMD_UNIT == 'firehol.service' ||
+    log?.UNIT == 'firehol.service' ||
+    log?.SYSLOG_IDENTIFIER?.toLowerCase() == 'firehol';
 }

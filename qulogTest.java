@@ -16,6 +16,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 
@@ -58,11 +59,22 @@ class qulogTest {
 	}
 
 	/**
-	 * Create a parsed journal entry with one field, in the same form as qulog gets it from the
-	 * JSON parser.
+	 * Create a parsed journal entry, in the same form as qulog gets it from the JSON parser. The
+	 * arguments are pairs of field name and value, e.g. json("_COMM", "sudo", "MESSAGE", "text").
+	 * Values can be null, the same as in journal entries with too large fields.
 	 */
-	static Map<String, Object> json(final String key, final Object value) {
-		return Map.of(key, value);
+	static Map<String, Object> json(final Object... keysAndValues) {
+
+		if (keysAndValues.length % 2 != 0) {
+			throw new IllegalArgumentException("Expected pairs of key and value");
+		}
+
+		final var json = new LinkedHashMap<String, Object>();
+		for (int i = 0; i < keysAndValues.length; i += 2) {
+			json.put((String) keysAndValues[i], keysAndValues[i + 1]);
+		}
+
+		return json;
 	}
 
 	@Nested
@@ -235,6 +247,45 @@ class qulogTest {
 
 				assertThat(application)
 					.isEqualTo("FireHOL");
+			}
+		}
+
+		@Test
+		void test_sudoMessageIsParsed() throws Exception {
+
+			final var json = json(
+				"_COMM", "sudo",
+				"_CMDLINE", "sudo ls",
+				"MESSAGE", "bob : TTY=pts/0 ; PWD=/home/bob ; USER=root ; COMMAND=/usr/bin/ls");
+
+			try (final var rules = new Rules(RULES_FILE)) {
+
+				final var result = rules.filter(json);
+				final var message = result.getMember("message").asString();
+
+				assertThat(message)
+					.isEqualTo("User bob executed command as root: /usr/bin/ls");
+			}
+		}
+
+		@Test
+		void test_sudoMessageInUnknownFormatDoesNotFail() throws Exception {
+
+			final var json = json(
+				"_COMM", "sudo",
+				"_CMDLINE", "sudo FOO=bar ls",
+				"MESSAGE", "bob : TTY=pts/0 ; PWD=/home/bob ; USER=root ; ENV=FOO=bar ; COMMAND=/usr/bin/ls");
+
+			try (final var rules = new Rules(RULES_FILE)) {
+
+				final var result = rules.filter(json);
+				final var application = result.getMember("application").asString();
+				final var hasMessage = result.hasMember("message");
+
+				assertThat(application)
+					.isEqualTo("Sudo");
+				assertThat(hasMessage)
+					.isFalse();
 			}
 		}
 	}
