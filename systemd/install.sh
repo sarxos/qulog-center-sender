@@ -34,7 +34,7 @@ install_sdkman() {
 
 install_java() {
   if ! sudo -u qulog bash -c "$SDK_INIT && sdk current | grep -q java"; then
-    sudo -u qulog bash "$SDK_INIT && sdk install java 25.0.1-open"
+    sudo -u qulog bash -c "$SDK_INIT && sdk install java 25.0.1-open"
   fi
 }
 
