@@ -12,6 +12,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -200,6 +201,41 @@ class qulogTest {
 
 			assertThat(datetime.toInstant())
 				.isEqualTo(Instant.parse("2025-11-13T10:06:57Z"));
+		}
+	}
+
+	@Nested
+	class RulesSample {
+
+		static final Path RULES_FILE = Path.of("rules-sample.js");
+
+		@Test
+		void test_entryWithoutSyslogIdentifierIsIgnored() throws Exception {
+
+			final var json = json("MESSAGE", "hello");
+
+			try (final var rules = new Rules(RULES_FILE)) {
+
+				final var result = rules.filter(json);
+
+				assertThat(result.isNull())
+					.isTrue();
+			}
+		}
+
+		@Test
+		void test_fireholEventIsDetectedBySyslogIdentifier() throws Exception {
+
+			final var json = json("SYSLOG_IDENTIFIER", "FireHOL");
+
+			try (final var rules = new Rules(RULES_FILE)) {
+
+				final var result = rules.filter(json);
+				final var application = result.getMember("application").asString();
+
+				assertThat(application)
+					.isEqualTo("FireHOL");
+			}
 		}
 	}
 }

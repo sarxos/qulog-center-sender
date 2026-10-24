@@ -284,7 +284,6 @@ class qulog implements Callable<Integer> {
 		defaultValueProvider = ConfigFileDefaultValueProvider.class)
 	static class journal implements Runnable {
 
-		private static final String LANG = "js";
 		private static final ObjectMapper MAPPER = new ObjectMapper();
 		private static final UserIdMapper USER_ID_MAPPER = new UserIdMapper();
 
@@ -357,28 +356,26 @@ class qulog implements Callable<Integer> {
 			completionCandidates = LogLevelCandidates.class)
 		private LogLevel optLogLevel;
 
-		private long rulesLastModifiedTime = -1;
-		private Context context = newContext();
-
 		@Override
 		public void run() {
 
 			var line = "";
 
-			try (final var stdin = reader(System.in)) {
+			try (
+				final var rules = new Rules(rulesFilePath);
+				final var stdin = reader(System.in)) {
+
+				parent.log(this, "Loaded rules file " + rulesFilePath);
+
 				while ((line = stdin.readLine()) != null) {
-					process(line);
+					process(rules, line);
 				}
 			} catch (IOException e) {
 				throw new RuntimeException(e);
-			} finally {
-				if (context != null) {
-					context.close();
-				}
 			}
 		}
 
-		private void process(final String line) throws IOException {
+		private void process(final Rules rules, final String line) throws IOException {
 
 			final var json = parse(line);
 			final var message = getJornalLogMessage(json);
@@ -387,14 +384,11 @@ class qulog implements Callable<Integer> {
 				return;
 			}
 
-			reloadContextIfNedded();
+			if (rules.reloadIfModified()) {
+				parent.log(this, "Reloaded rules file " + rulesFilePath);
+			}
 
-			final var bindings = context.getBindings(LANG);
-
-			bindings.putMember("$LOG", json);
-
-			final var filter = bindings.getMember("filter");
-			final var result = filter.execute();
+			final var result = rules.filter(json);
 
 			if (result.isNull()) {
 				return; // no action
@@ -425,32 +419,6 @@ class qulog implements Callable<Integer> {
 			} catch (IOException e) {
 				throw new RuntimeException(e);
 			}
-		}
-
-		private void reloadContextIfNedded() throws IOException {
-
-			final var currModificationTime = getRulesFileModificationTime();
-			final var lastModificationTime = rulesLastModifiedTime;
-
-			if (currModificationTime == lastModificationTime) {
-				return;
-			}
-
-			rulesLastModifiedTime = currModificationTime;
-
-			final var file = rulesFilePath.toFile();
-			final var source = Source
-				.newBuilder(LANG, file)
-				.build();
-
-			if (context != null) {
-				context.close();
-			}
-
-			context = newContext();
-			context.eval(source);
-
-			parent.log(this, "Loaded rules file " + rulesFilePath);
 		}
 
 		private static String getMessage(final String journalMessage, final Value result) {
@@ -549,12 +517,6 @@ class qulog implements Callable<Integer> {
 			}
 		}
 
-		private long getRulesFileModificationTime() throws IOException {
-			return Files
-				.getLastModifiedTime(rulesFilePath)
-				.toMillis();
-		}
-
 		@SuppressWarnings("unchecked")
 		private static Map<String, Object> parse(final String line) {
 			try {
@@ -562,13 +524,6 @@ class qulog implements Callable<Integer> {
 			} catch (Exception e) {
 				return null; // silently ignore all parsing errors
 			}
-		}
-
-		private static Context newContext() {
-			return Context
-				.newBuilder()
-				.allowAllAccess(true)
-				.build();
 		}
 
 		private static String getProcessName(final Map<String, Object> json) {
@@ -1087,6 +1042,88 @@ class LogLevelCandidates extends ArrayList<String> {
 			.stream(LogLevel.values())
 			.map(Enum::name)
 			.toList());
+	}
+}
+
+/**
+ * Filtering rules from the JS file. The file must define the no-argument 'filter' function, which
+ * reads the current journal entry from the '$LOG' variable.
+ */
+class Rules implements AutoCloseable {
+
+	private static final String LANG = "js";
+
+	private final Path file;
+	private long lastModifiedTime;
+	private Context context;
+
+	Rules(final Path file) throws IOException {
+		this.file = file;
+		load();
+	}
+
+	/**
+	 * Load the rules file again when it was modified since the last load.
+	 *
+	 * @return true when the rules file was loaded again
+	 */
+	boolean reloadIfModified() throws IOException {
+
+		if (getModificationTime() == lastModifiedTime) {
+			return false;
+		}
+
+		load();
+
+		return true;
+	}
+
+	/**
+	 * Run the 'filter' function for the given journal entry.
+	 *
+	 * @param log the journal entry
+	 * @return the value returned from the 'filter' function
+	 */
+	Value filter(final Map<String, Object> log) {
+
+		final var bindings = context.getBindings(LANG);
+
+		bindings.putMember("$LOG", log);
+
+		final var filter = bindings.getMember("filter");
+
+		return filter.execute();
+	}
+
+	private void load() throws IOException {
+
+		final var modificationTime = getModificationTime();
+		final var source = Source
+			.newBuilder(LANG, file.toFile())
+			.build();
+
+		close();
+
+		context = Context
+			.newBuilder()
+			.allowAllAccess(true)
+			.build();
+		context.eval(source);
+
+		lastModifiedTime = modificationTime;
+	}
+
+	private long getModificationTime() throws IOException {
+		return Files
+			.getLastModifiedTime(file)
+			.toMillis();
+	}
+
+	@Override
+	public void close() {
+		if (context != null) {
+			context.close();
+		}
 	}
 }
 

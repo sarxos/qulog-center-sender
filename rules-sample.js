@@ -226,5 +226,5 @@ function isFireholEvent(log) {
   return log && (
     log._SYSTEMD_UNIT == 'firehol.service' ||
     log.UNIT == 'firehol.service' ||
-    log.SYSLOG_IDENTIFIER.toLowerCase() == 'firehol');
+    (log.SYSLOG_IDENTIFIER && log.SYSLOG_IDENTIFIER.toLowerCase() == 'firehol'));
 }
