@@ -55,7 +55,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.UUID;
-import java.util.concurrent.Callable;
 import java.util.stream.IntStream;
 import java.util.zip.CRC32;
 
@@ -72,6 +71,7 @@ import picocli.CommandLine.Model.ArgSpec;
 import picocli.CommandLine.Model.CommandSpec;
 import picocli.CommandLine.Model.OptionSpec;
 import picocli.CommandLine.Option;
+import picocli.CommandLine.ParameterException;
 import picocli.CommandLine.Parameters;
 import picocli.CommandLine.ParentCommand;
 import picocli.CommandLine.ParseResult;
@@ -95,7 +95,7 @@ import tools.jackson.databind.ObjectMapper;
 		qulog.test.class,
 		qulog.journal.class,
 	})
-class qulog implements Callable<Integer> {
+class qulog {
 
 	static final String VERSION = "qulog 0.2";
 
@@ -259,6 +259,13 @@ class qulog implements Callable<Integer> {
 			return helpExitCode;
 		}
 
+		// The main command does nothing alone, so one of the subcommands must be given. The
+		// picocli prints this error with the usage help and returns the exit code 2.
+
+		if (!args.hasSubcommand()) {
+			throw new ParameterException(args.commandSpec().commandLine(), "Missing required subcommand");
+		}
+
 		try {
 			init();
 		} catch (IOException e) {
@@ -272,12 +279,6 @@ class qulog implements Callable<Integer> {
 	private void init() throws IOException {
 		this.quLogSecketAddress = getQuLogRemoteAddress(optHost, optPort);
 		this.source = getLocalAddressesFor(optSourceName, quLogSecketAddress);
-	}
-
-	@Override
-	public Integer call() throws Exception {
-		System.out.println("Hello " + quLogSecketAddress);
-		return 0;
 	}
 
 	@Command(

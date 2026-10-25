@@ -236,6 +236,28 @@ class qulogTest {
 	}
 
 	@Nested
+	class MainCommand {
+
+		@Test
+		void test_mainCommandWithoutSubcommandPrintsError() {
+
+			// Nothing listens on port 1, so the error would be different if the command tried
+			// to connect to the Log Receiver.
+
+			final var result = execute("-s", "Test", "-h", "127.0.0.1", "-p", "1");
+
+			assertThat(result.exitCode())
+				.isEqualTo(2);
+			assertThat(result.err())
+				.startsWith("Missing required subcommand")
+				.contains("Usage: qulog ")
+				.doesNotContain("Initialization failed");
+			assertThat(result.out())
+				.isEmpty();
+		}
+	}
+
+	@Nested
 	class HelpOption {
 
 		@Test
