@@ -482,4 +482,103 @@ class qulogTest {
 				.contains("mac=\"aa:bb:cc:dd:ee:ff\"");
 		}
 	}
+
+	@Nested
+	class LogLevelOrder {
+
+		static final String RULES_WITH_LEVEL = """
+			function filter() {
+			  return { application: 'App', level: 'error' };
+			}
+			""";
+
+		static final String RULES_WITHOUT_LEVEL = """
+			function filter() {
+			  return { application: 'App' };
+			}
+			""";
+
+		@TempDir
+		Path tempDir;
+
+		/**
+		 * Send one journal entry through the journal command to the local Log Receiver.
+		 *
+		 * @return The received syslog frame.
+		 */
+		String sendJournalEntry(final String rules, final String entry, final String... options) throws Exception {
+
+			final var rulesFile = tempDir.resolve("rules.js");
+			Files.writeString(rulesFile, rules);
+
+			final var receiver = new LogReceiver();
+			final var port = Integer.toString(receiver.port());
+			final var args = new ArrayList<String>(List.of(
+				"journal",
+				"-s", "Test",
+				"-h", "127.0.0.1",
+				"-p", port,
+				"--mac", "AA:BB:CC:DD:EE:FF",
+				"-r", rulesFile.toString()));
+
+			args.addAll(List.of(options));
+
+			final var result = executeWithStdin(entry + "\n", args.toArray(String[]::new));
+
+			receiver.close();
+
+			final var frames = receiver.frames();
+
+			assertThat(result.exitCode())
+				.isZero();
+			assertThat(frames)
+				.hasSize(1);
+
+			return frames.get(0);
+		}
+
+		@Test
+		void test_levelOptionHasPrecedenceOverRulesAndPriority() throws Exception {
+
+			final var entry = """
+				{"MESSAGE":"hello","PRIORITY":"6"}""";
+			final var frame = sendJournalEntry(RULES_WITH_LEVEL, entry, "--level", "WARNING");
+
+			assertThat(frame)
+				.startsWith("<12>1 ");
+		}
+
+		@Test
+		void test_rulesLevelHasPrecedenceOverPriority() throws Exception {
+
+			final var entry = """
+				{"MESSAGE":"hello","PRIORITY":"6"}""";
+			final var frame = sendJournalEntry(RULES_WITH_LEVEL, entry);
+
+			assertThat(frame)
+				.startsWith("<11>1 ");
+		}
+
+		@Test
+		void test_priorityIsUsedWhenRulesHaveNoLevel() throws Exception {
+
+			final var entry = """
+				{"MESSAGE":"hello","PRIORITY":"4"}""";
+			final var frame = sendJournalEntry(RULES_WITHOUT_LEVEL, entry);
+
+			assertThat(frame)
+				.startsWith("<12>1 ");
+		}
+
+		@Test
+		void test_infoIsUsedWhenThereIsNoOtherLevel() throws Exception {
+
+			final var entry = """
+				{"MESSAGE":"hello"}""";
+			final var frame = sendJournalEntry(RULES_WITHOUT_LEVEL, entry);
+
+			assertThat(frame)
+				.startsWith("<14>1 ");
+		}
+	}
 }

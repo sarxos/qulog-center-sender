@@ -359,7 +359,6 @@ class qulog implements Callable<Integer> {
 			order = 14,
 			names = { "--level" },
 			paramLabel = "<level>",
-			defaultValue = "INFO",
 			description = """
 				Optional log level to be used for all the logs that
 				are being send to the Log Receiver. This option has
@@ -490,9 +489,9 @@ class qulog implements Callable<Integer> {
 		}
 
 		private LogLevel getLogLevel(final Map<String, Object> json, final Value result) {
-			return getLogLevelFromResult(result)
+			return Optional.ofNullable(optLogLevel)
+				.or(() -> getLogLevelFromResult(result))
 				.or(() -> getLogLevelFromJournalPriority(json))
-				.or(() -> Optional.of(optLogLevel))
 				.orElse(LogLevel.INFO);
 		}
 
