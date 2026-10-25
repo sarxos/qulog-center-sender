@@ -187,7 +187,7 @@ class qulog {
 			Provide port number only if a different port should
 			be used. This option is optional. Log Receiver must
 			be configured with TCP port as this script uses the
-			TCP only as more reliable option over UDB. When the
+			TCP only as more reliable option over UDP. When the
 			port is not provided, default of ${DEFAULT-VALUE} is used.%n""",
 		paramLabel = "<port>",
 		scope = ScopeType.INHERIT)
