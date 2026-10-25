@@ -132,11 +132,11 @@ journalctl -o json -f | ./qulog.java journal \
   -s MyLinuxBox
   -h 10.0.3.4
   -p 1514 \
-  -f ./rules-sample.js
+  -r ./rules-sample.js
 ```
 
 Where:
-* `-f` is the path to the JS file containing filtering and extraction rules.
+* `-r` is the path to the JS file containing filtering and extraction rules.
 
 # QNAP QuLoG Center Log Receiver Configuration
 
