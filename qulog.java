@@ -50,6 +50,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
@@ -911,33 +912,49 @@ record LogStructuredData(
 	@Override
 	public String toString() {
 
-		final var structure = """
-			[qulog@event \
-			ip="{ip}" mac="{mac}" \
-			user="{user}" \
-			source="{source_name}" \
-			computer="{hostname}" \
-			application="{app_name}" \
-			application_id="{app_id}" \
-			category="{cat_name}" \
-			category_id="{cat_id}" \
-			message_id="{msg_id}" \
-			extra_data="" \
-			client_id="" \
-			client_app="" \
-			client_agent=""]""";
+		final var params = List.of(
+			param("ip", source.ip()),
+			param("mac", source.mac()),
+			param("user", user),
+			param("source", source.name()),
+			param("computer", source.hostname()),
+			param("application", application.name()),
+			param("application_id", application.id()),
+			param("category", category.name()),
+			param("category_id", category.id()),
+			param("message_id", messageId.toString()),
+			param("extra_data", ""),
+			param("client_id", ""),
+			param("client_app", ""),
+			param("client_agent", ""));
 
-		return structure
-			.replace("{ip}", source.ip())
-			.replace("{mac}", source.mac())
-			.replace("{user}", user)
-			.replace("{source_name}", source.name())
-			.replace("{hostname}", source.hostname())
-			.replace("{app_name}", application.name())
-			.replace("{app_id}", application.id())
-			.replace("{cat_name}", category.name())
-			.replace("{cat_id}", category.id())
-			.replace("{msg_id}", messageId.toString());
+		return "[qulog@event " + String.join(" ", params) + "]";
+	}
+
+	/**
+	 * Create the SD parameter in the form name="value", with the escaped value.
+	 *
+	 * @param name the parameter name
+	 * @param value the parameter value
+	 * @return The SD parameter.
+	 */
+	static String param(final String name, final String value) {
+		return name + "=\"" + escape(value) + "\"";
+	}
+
+	/**
+	 * Escape the characters which RFC 5424 does not allow in SD parameter values: double quote,
+	 * backslash and closing bracket. Each of them gets a backslash before it.
+	 *
+	 * @param value the parameter value
+	 * @return The escaped parameter value.
+	 * @see https://datatracker.ietf.org/doc/html/rfc5424#section-6.3.3
+	 */
+	static String escape(final String value) {
+		return value
+			.replace("\\", "\\\\")
+			.replace("\"", "\\\"")
+			.replace("]", "\\]");
 	}
 }
 

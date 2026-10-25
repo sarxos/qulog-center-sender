@@ -197,6 +197,45 @@ class qulogTest {
 	}
 
 	@Nested
+	class StructuredDataFormat {
+
+		/**
+		 * Create the structured data with fixed test values, except the user and category name.
+		 */
+		LogStructuredData newStructuredData(final String user, final String categoryName) {
+
+			final var source = new LogSource("Test", "10.0.0.1", "AA:BB:CC:DD:EE:FF", "host");
+			final var application = new LogApplication("App", "proc", 123);
+			final var category = new LogCategory(categoryName);
+			final var messageId = UUID.randomUUID();
+
+			return new LogStructuredData(source, application, category, user, messageId);
+		}
+
+		@Test
+		void test_specialCharactersInValuesAreEscaped() {
+
+			final var sd = newStructuredData("a\"b\\c]d", "Cat");
+			final var text = sd.toString();
+
+			assertThat(text)
+				.contains("user=\"a\\\"b\\\\c\\]d\"")
+				.endsWith("client_agent=\"\"]");
+		}
+
+		@Test
+		void test_placeholderInValueIsNotReplaced() {
+
+			final var sd = newStructuredData("{hostname}", "Cat");
+			final var text = sd.toString();
+
+			assertThat(text)
+				.contains("user=\"{hostname}\"")
+				.contains("computer=\"host\"");
+		}
+	}
+
+	@Nested
 	class HelpOption {
 
 		@Test
