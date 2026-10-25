@@ -22,6 +22,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -416,6 +417,69 @@ class qulogTest {
 				.endsWith("] first\n");
 			assertThat(frames.get(1))
 				.endsWith("] third\n");
+		}
+	}
+
+	@Nested
+	class MacAddress {
+
+		/**
+		 * Send a test entry to the local Log Receiver. The loopback interface has no MAC address,
+		 * so the MAC detection fails when the --mac option is not used.
+		 */
+		Result sendTestEntry(final LogReceiver receiver, final String... macOption) {
+
+			final var port = Integer.toString(receiver.port());
+			final var args = new ArrayList<String>(List.of(
+				"test",
+				"-s", "Test",
+				"-h", "127.0.0.1",
+				"-p", port,
+				"-a", "App",
+				"-n", "proc",
+				"-c", "Cat"));
+
+			args.addAll(List.of(macOption));
+			args.add("hello");
+
+			return execute(args.toArray(String[]::new));
+		}
+
+		@Test
+		void test_macAddressDetectionErrorSuggestsMacOption() throws Exception {
+
+			final var receiver = new LogReceiver();
+			final var result = sendTestEntry(receiver);
+
+			receiver.close();
+
+			assertThat(result.exitCode())
+				.isNotZero();
+			assertThat(result.err())
+				.contains("Cannot detect MAC address")
+				.contains("127.0.0.1")
+				.contains("--mac")
+				.doesNotContain("NullPointerException");
+			assertThat(receiver.frames())
+				.isEmpty();
+		}
+
+		@Test
+		void test_macOptionIsUsedInsteadOfDetection() throws Exception {
+
+			final var receiver = new LogReceiver();
+			final var result = sendTestEntry(receiver, "--mac", "AA:BB:CC:DD:EE:FF");
+
+			receiver.close();
+
+			final var frames = receiver.frames();
+
+			assertThat(result.exitCode())
+				.isZero();
+			assertThat(frames)
+				.hasSize(1);
+			assertThat(frames.get(0))
+				.contains("mac=\"aa:bb:cc:dd:ee:ff\"");
 		}
 	}
 }

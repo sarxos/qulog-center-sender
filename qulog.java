@@ -18,6 +18,7 @@
 //DEPS org.graalvm.js:js-language:25.0.1
 //DEPS tools.jackson.core:jackson-databind:3.0.2
 
+import static java.net.NetworkInterface.getByInetAddress;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.time.temporal.ChronoUnit.MICROS;
 import static java.time.temporal.ChronoUnit.SECONDS;
@@ -260,7 +261,7 @@ class qulog implements Callable<Integer> {
 		try {
 			init();
 		} catch (IOException e) {
-			e.printStackTrace();
+			error(this, "Initialization failed", e);
 			return -1;
 		}
 
@@ -749,13 +750,35 @@ class qulog implements Callable<Integer> {
 
 	static String getLocalMacAddressFrom(final InetAddress local) throws SocketException {
 
-		final var iface = NetworkInterface.getByInetAddress(local); // eth0, wlan0, etc
-		final var mac = iface.getHardwareAddress();
+		// Some interfaces have no hardware address, e.g. loopback or VPN tunnels.
+
+		final var mac = Optional
+			.ofNullable(getByInetAddress(local)) // eth0, wlan0, etc
+			.map(qulog::getHardwareAddress)
+			.orElseThrow(() -> new MacAddressDetectionException(local.getHostAddress()));
 
 		return IntStream
 			.range(0, mac.length)
 			.mapToObj(i -> String.format("%02X", mac[i]))
 			.collect(joining(":"));
+	}
+
+	/**
+	 * Get the hardware (MAC) address of the network interface. Some interfaces have no hardware
+	 * address (e.g. loopback or VPN tunnels), and sometimes the address cannot be read because of
+	 * an I/O error. In both cases null is returned.
+	 *
+	 * @param iface the network interface
+	 * @return The hardware address, or null when address cannot be read.
+	 */
+	static byte[] getHardwareAddress(final NetworkInterface iface) {
+		try {
+			return iface.getHardwareAddress();
+		} catch (SocketException e) {
+			// The caller only needs to know that there is no MAC address. It reports the error
+			// with a hint to use the --mac option, so the reason of the I/O error is not needed.
+			return null;
+		}
 	}
 
 	static String getLocalHostname() throws FileNotFoundException, IOException {
@@ -1077,6 +1100,24 @@ class LogLevelCandidates extends ArrayList<String> {
 }
 
 /**
+ * Thrown when the MAC address of the network interface cannot be detected, e.g. because the
+ * interface has no hardware address (loopback, VPN tunnel). The message suggests to use the --mac
+ * option.
+ */
+@SuppressWarnings("serial")
+class MacAddressDetectionException extends SocketException {
+
+	/**
+	 * @param address the IP address of the network interface
+	 */
+	MacAddressDetectionException(final String address) {
+		super("""
+			Cannot detect MAC address of the network interface with address %s. Use \
+			the --mac option to set it.""".formatted(address));
+	}
+}
+
+/**
  * Filtering rules from the JS file. The file must define the no-argument 'filter' function, which
  * reads the current journal entry from the '$LOG' variable.
  */
@@ -1096,7 +1137,7 @@ class Rules implements AutoCloseable {
 	/**
 	 * Load the rules file again when it was modified since the last load.
 	 *
-	 * @return true when the rules file was loaded again
+	 * @return True when the rules file was loaded again.
 	 */
 	boolean reloadIfModified() throws IOException {
 
@@ -1113,7 +1154,7 @@ class Rules implements AutoCloseable {
 	 * Run the 'filter' function for the given journal entry.
 	 *
 	 * @param log the journal entry
-	 * @return the value returned from the 'filter' function
+	 * @return The value returned from the 'filter' function.
 	 */
 	Value filter(final Map<String, Object> log) {
 
