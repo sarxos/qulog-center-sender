@@ -445,6 +445,79 @@ class qulogTest {
 	}
 
 	@Nested
+	class JournalEntryParsing {
+
+		@TempDir
+		Path tempDir;
+
+		@Test
+		void test_byteArrayValueIsDecodedToText() {
+
+			final var json = qulog.journal.parse("""
+				{
+				  "MESSAGE": [104, 101, 108, 108, 111],
+				  "_PID": "1"
+				}""");
+			final var message = json.get("MESSAGE");
+
+			assertThat(message)
+				.isEqualTo("hello");
+		}
+
+		@Test
+		void test_invalidUtf8BytesAreReplaced() {
+
+			final var json = qulog.journal.parse("""
+				{
+				  "MESSAGE": [104, 105, 255]
+				}""");
+			final var message = json.get("MESSAGE");
+
+			assertThat(message)
+				.isEqualTo("hi\uFFFD");
+		}
+
+		@Test
+		void test_textArrayValueIsNotChanged() {
+
+			final var json = qulog.journal.parse("""
+				{
+				  "MESSAGE": "hello",
+				  "TAG": ["a", "b"]
+				}""");
+			final var tag = json.get("TAG");
+
+			assertThat(tag)
+				.isEqualTo(List.of("a", "b"));
+		}
+
+		@Test
+		void test_rulesGetDecodedMessage() throws Exception {
+
+			final var rulesFile = tempDir.resolve("rules.js");
+			Files.writeString(rulesFile, """
+				function filter() {
+				  return $LOG.MESSAGE.startsWith('hello') ? { application: 'App' } : null;
+				}
+				""");
+
+			final var json = qulog.journal.parse("""
+				{
+				  "MESSAGE": [104, 101, 108, 108, 111]
+				}""");
+
+			try (final var rules = new Rules(rulesFile)) {
+
+				final var result = rules.filter(json);
+				final var application = result.getMember("application").asString();
+
+				assertThat(application)
+					.isEqualTo("App");
+			}
+		}
+	}
+
+	@Nested
 	class JournalCommand {
 
 		@TempDir

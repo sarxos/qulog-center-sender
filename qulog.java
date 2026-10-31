@@ -531,13 +531,82 @@ class qulog {
 			}
 		}
 
+		/**
+		 * Parse the journal entry from JSON. Journal writes field values which are not valid UTF-8
+		 * text (e.g. binary data) as arrays of byte numbers. Such values are decoded to text, so
+		 * the rules and the message can use them as other text fields.
+		 *
+		 * @param line the journal entry in JSON format
+		 * @return The journal entry fields, or null when the JSON cannot be parsed.
+		 */
+		static Map<String, Object> parse(final String line) {
+
+			final var json = readJson(line);
+
+			if (json == null) {
+				return null; // bad json
+			}
+
+			for (final var field : json.entrySet()) {
+				field.setValue(decodeIfByteArray(field.getValue()));
+			}
+
+			return json;
+		}
+
 		@SuppressWarnings("unchecked")
-		private static Map<String, Object> parse(final String line) {
+		private static Map<String, Object> readJson(final String line) {
 			try {
 				return MAPPER.readValue(line, Map.class);
 			} catch (Exception e) {
 				return null; // silently ignore all parsing errors
 			}
+		}
+
+		/**
+		 * Decode the value to text when it is an array of byte numbers, see {@link #parse(String)}.
+		 *
+		 * @param value the journal field value
+		 * @return The decoded text, or the same value when it is not an array of byte numbers.
+		 */
+		private static Object decodeIfByteArray(final Object value) {
+			if (value instanceof List<?> list && isByteArray(list)) {
+				return decodeBytes(list);
+			} else {
+				return value;
+			}
+		}
+
+		private static boolean isByteArray(final List<?> list) {
+			return list.size() > 0 && containsOnlyNumbers(list);
+		}
+
+		private static boolean containsOnlyNumbers(final List<?> list) {
+			return list
+				.stream()
+				.allMatch(journal::isNumber);
+		}
+
+		private static boolean isNumber(final Object item) {
+			return item instanceof Number;
+		}
+
+		/**
+		 * Decode the byte numbers to UTF-8 text. Invalid UTF-8 sequences are replaced with the
+		 * U+FFFD replacement character.
+		 *
+		 * @param numbers the byte numbers
+		 * @return The decoded text.
+		 */
+		private static String decodeBytes(final List<?> numbers) {
+
+			final var bytes = new byte[numbers.size()];
+
+			for (int i = 0; i < bytes.length; i++) {
+				bytes[i] = ((Number) numbers.get(i)).byteValue();
+			}
+
+			return new String(bytes, UTF_8);
 		}
 
 		private static String getProcessName(final Map<String, Object> json) {
