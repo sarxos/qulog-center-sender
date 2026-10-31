@@ -11,14 +11,17 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.time.temporal.ChronoUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -28,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -87,44 +91,87 @@ class qulogTest {
 
 	/**
 	 * Fake QuLog Center Log Receiver. It listens on a free local TCP port and collects all received
-	 * syslog frames. Read the frames after {@link #close()}, so all of them are received.
+	 * syslog frames, one frame per line, the same as the real Log Receiver. Connections are handled
+	 * one after another. Read the results after {@link #close()}, so all frames are received.
 	 */
 	static class LogReceiver implements AutoCloseable {
 
 		private final ServerSocket server;
+		private final boolean closeAfterFrame;
 		private final List<String> frames = new CopyOnWriteArrayList<>();
+		private final AtomicInteger connectionsWithFrames = new AtomicInteger();
+		private final AtomicInteger closedConnections = new AtomicInteger();
 		private final Thread thread;
 
 		LogReceiver() throws IOException {
-			server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
-			thread = new Thread(this::receive, "log-receiver");
-			thread.start();
+			this(false);
+		}
+
+		/**
+		 * @param closeAfterFrame close each connection after the first received frame, the same as
+		 *            the Log Receiver which was restarted
+		 */
+		LogReceiver(final boolean closeAfterFrame) throws IOException {
+			this.server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+			this.closeAfterFrame = closeAfterFrame;
+			this.thread = new Thread(this::receive, "log-receiver");
+			this.thread.start();
 		}
 
 		int port() {
 			return server.getLocalPort();
 		}
 
+		InetSocketAddress address() {
+			return new InetSocketAddress(InetAddress.getLoopbackAddress(), port());
+		}
+
 		List<String> frames() {
 			return frames;
+		}
+
+		/**
+		 * @return The number of connections which sent at least one frame. The qulog init opens
+		 *         one more connection without frames, which is not counted.
+		 */
+		int connectionsWithFrames() {
+			return connectionsWithFrames.get();
+		}
+
+		int closedConnections() {
+			return closedConnections.get();
 		}
 
 		private void receive() {
 			while (!server.isClosed()) {
 				try (
 					final var socket = server.accept();
-					final var in = socket.getInputStream()) {
-
-					final var frame = new String(in.readAllBytes(), UTF_8);
-
-					if (!frame.isEmpty()) {
-						// connection without data is from qulog init
-						frames.add(frame);
-					}
-
+					final var in = qulog.reader(socket.getInputStream())) {
+					receiveFrames(in);
 				} catch (IOException e) {
 					// server socket closed
 				}
+				closedConnections.incrementAndGet();
+			}
+		}
+
+		private void receiveFrames(final BufferedReader in) throws IOException {
+
+			var line = in.readLine();
+
+			if (line != null) {
+				connectionsWithFrames.incrementAndGet();
+			}
+
+			while (line != null) {
+
+				frames.add(line + "\n");
+
+				if (closeAfterFrame) {
+					return;
+				}
+
+				line = in.readLine();
 			}
 		}
 
@@ -567,6 +614,138 @@ class qulogTest {
 				.endsWith("] first\n");
 			assertThat(frames.get(1))
 				.endsWith("] third\n");
+		}
+
+		@Test
+		void test_allEntriesAreSentInOneConnection() throws Exception {
+
+			final var rulesFile = tempDir.resolve("rules.js");
+			Files.writeString(rulesFile, """
+				function filter() {
+				  return { application: 'App' };
+				}
+				""");
+
+			final var stdin = """
+				{"MESSAGE":"first"}
+				{"MESSAGE":"second"}
+				{"MESSAGE":"third"}
+				""";
+
+			final var receiver = new LogReceiver();
+			final var port = Integer.toString(receiver.port());
+			final var result = executeWithStdin(stdin,
+				"journal",
+				"-s", "Test",
+				"-h", "127.0.0.1",
+				"-p", port,
+				"--mac", "AA:BB:CC:DD:EE:FF",
+				"-r", rulesFile.toString());
+
+			receiver.close();
+
+			assertThat(result.exitCode())
+				.isZero();
+			assertThat(receiver.frames())
+				.hasSize(3);
+			assertThat(receiver.connectionsWithFrames())
+				.isEqualTo(1);
+		}
+	}
+
+	@Nested
+	class ReceiverConnection {
+
+		/**
+		 * Create a log entry with fixed test values, except the message.
+		 */
+		LogEntry newLogEntry(final String message) {
+
+			final var source = new LogSource("Test", "10.0.0.1", "AA:BB:CC:DD:EE:FF", "host");
+			final var application = new LogApplication("App", "proc", 123);
+			final var category = new LogCategory("Cat");
+			final var messageId = UUID.randomUUID();
+			final var datetime = qulog.getEventDateTime();
+			final var sd = new LogStructuredData(source, application, category, "user", messageId);
+
+			return new LogEntry(LogLevel.INFO, datetime, source, application, sd, message, messageId);
+		}
+
+		/**
+		 * Wait until the receiver closed the given number of connections, at most 5 seconds.
+		 */
+		void waitForClosedConnections(final LogReceiver receiver, final int count) throws InterruptedException {
+
+			final var deadline = System.currentTimeMillis() + 5000;
+
+			while (receiver.closedConnections() < count && System.currentTimeMillis() < deadline) {
+				Thread.sleep(10);
+			}
+		}
+
+		@Test
+		void test_newConnectionIsOpenedWhenReceiverClosedConnection() throws Exception {
+
+			final var receiver = new LogReceiver(true);
+
+			try (final var connection = new LogReceiverConnection(receiver.address())) {
+
+				connection.send(newLogEntry("first"));
+				waitForClosedConnections(receiver, 1);
+				connection.send(newLogEntry("second"));
+			}
+
+			receiver.close();
+
+			final var frames = receiver.frames();
+
+			assertThat(frames)
+				.hasSize(2);
+			assertThat(frames.get(1))
+				.endsWith("] second\n");
+			assertThat(receiver.connectionsWithFrames())
+				.isEqualTo(2);
+		}
+
+		@Test
+		void test_newConnectionIsOpenedAfterIdleTimeout() throws Exception {
+
+			final var receiver = new LogReceiver();
+			final var idleTimeout = Duration.ofMillis(100);
+
+			try (final var connection = new LogReceiverConnection(receiver.address(), idleTimeout)) {
+
+				connection.send(newLogEntry("first"));
+				Thread.sleep(200);
+				connection.send(newLogEntry("second"));
+			}
+
+			receiver.close();
+
+			assertThat(receiver.frames())
+				.hasSize(2);
+			assertThat(receiver.connectionsWithFrames())
+				.isEqualTo(2);
+		}
+
+		@Test
+		void test_sameConnectionIsUsedBeforeIdleTimeout() throws Exception {
+
+			final var receiver = new LogReceiver();
+
+			try (final var connection = new LogReceiverConnection(receiver.address())) {
+
+				connection.send(newLogEntry("first"));
+				connection.send(newLogEntry("second"));
+				connection.send(newLogEntry("third"));
+			}
+
+			receiver.close();
+
+			assertThat(receiver.frames())
+				.hasSize(3);
+			assertThat(receiver.connectionsWithFrames())
+				.isEqualTo(1);
 		}
 	}
 

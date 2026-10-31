@@ -40,8 +40,10 @@ import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
 import java.net.Socket;
 import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
@@ -108,8 +110,6 @@ class qulog {
 	private static final File HOSTNAME_FILE = new File("/proc/sys/kernel/hostname");
 
 	private static final String DEFAULT_LOG_RECEIVER_PORT = "1514";
-
-	private static final int SOCKET_TIMEOUT_MS = 3000;
 
 	// CLI args
 
@@ -236,7 +236,7 @@ class qulog {
 
 	// internal stuff
 
-	private InetSocketAddress quLogSecketAddress;
+	private InetSocketAddress quLogSocketAddress;
 
 	private LogSource source;
 
@@ -277,8 +277,8 @@ class qulog {
 	}
 
 	private void init() throws IOException {
-		this.quLogSecketAddress = getQuLogRemoteAddress(optHost, optPort);
-		this.source = getLocalAddressesFor(optSourceName, quLogSecketAddress);
+		this.quLogSocketAddress = getQuLogRemoteAddress(optHost, optPort);
+		this.source = getLocalAddressesFor(optSourceName, quLogSocketAddress);
 	}
 
 	@Command(
@@ -377,13 +377,14 @@ class qulog {
 
 			try (
 				final var rules = new Rules(rulesFilePath);
+				final var connection = new LogReceiverConnection(parent.quLogSocketAddress);
 				final var stdin = reader(System.in)) {
 
 				parent.log(this, "Loaded rules file " + rulesFilePath);
 
 				while ((line = stdin.readLine()) != null) {
 					try {
-						process(rules, line);
+						process(rules, connection, line);
 					} catch (Exception e) {
 						parent.error(this, "Failed to process journal entry", e);
 					}
@@ -393,7 +394,7 @@ class qulog {
 			}
 		}
 
-		private void process(final Rules rules, final String line) throws IOException {
+		private void process(final Rules rules, final LogReceiverConnection connection, final String line) throws IOException {
 
 			final var json = parse(line);
 			final var message = getJornalLogMessage(json);
@@ -416,8 +417,6 @@ class qulog {
 			final var resultCategory = getCategory(result);
 			final var resultMessage = getMessage(message, result);
 
-			final var address = parent.quLogSecketAddress;
-
 			final var datetime = getEventDateTime(json);
 			final var processName = getProcessName(json);
 			final var processId = getProcessId(json);
@@ -432,7 +431,7 @@ class qulog {
 			final var sd = new LogStructuredData(source, application, category, userName, messageId);
 			final var entry = new LogEntry(logLevel, datetime, source, application, sd, resultMessage, messageId);
 
-			parent.send(entry, address);
+			parent.send(entry, connection);
 		}
 
 		private static String getMessage(final String journalMessage, final Value result) {
@@ -710,8 +709,6 @@ class qulog {
 		@Override
 		public void run() {
 
-			final var address = parent.quLogSecketAddress;
-
 			final var level = optLogLevel;
 			final var datetime = getEventDateTime();
 			final var source = parent.source;
@@ -723,15 +720,15 @@ class qulog {
 			final var sd = new LogStructuredData(source, application, category, user, messageId);
 			final var entry = new LogEntry(level, datetime, source, application, sd, parMessage, messageId);
 
-			try {
-				parent.send(entry, address);
+			try (final var connection = new LogReceiverConnection(parent.quLogSocketAddress)) {
+				parent.send(entry, connection);
 			} catch (IOException e) {
 				throw new RuntimeException(e);
 			}
 
 			parent.log(this, "Sending log entry: " + entry);
 			parent.log(this, "From: " + source.name() + " " + source.hostname() + "/" + source.ip() + " (" + source.mac() + ")");
-			parent.log(this, "To: " + parent.quLogSecketAddress);
+			parent.log(this, "To: " + parent.quLogSocketAddress);
 		}
 	}
 
@@ -763,26 +760,32 @@ class qulog {
 		}
 	}
 
+	/**
+	 * Close the resource and ignore the error on close. Use it only when the resource is not used
+	 * any more, so the error does not change anything. Null resource is ignored.
+	 *
+	 * @param closeable the resource to close, can be null
+	 */
+	static void closeSilently(final AutoCloseable closeable) {
+
+		if (closeable == null) {
+			return;
+		}
+
+		try {
+			closeable.close();
+		} catch (Exception e) {
+			// the resource is not used any more, so the error on close does not change anything
+		}
+	}
+
 	static BufferedReader reader(final InputStream is) {
 		return new BufferedReader(new InputStreamReader(is, UTF_8));
 	}
 
-	void send(final LogEntry entry, final InetSocketAddress address) throws IOException {
-
-		final var payload = entry.toString();
-		final var data = payload.getBytes(UTF_8);
-
-		log(this, "Sending syslog payload: " + payload);
-
-		try (final var socket = new Socket()) {
-
-			socket.connect(address, SOCKET_TIMEOUT_MS);
-
-			try (final var out = socket.getOutputStream()) {
-				out.write(data);
-				out.flush();
-			}
-		}
+	void send(final LogEntry entry, final LogReceiverConnection connection) throws IOException {
+		log(this, "Sending syslog payload: " + entry.toLogString());
+		connection.send(entry);
 	}
 
 	private LogSource getLocalAddressesFor(final String name, final InetSocketAddress remote) throws IOException {
@@ -1099,6 +1102,13 @@ record LogEntry(
 	}
 
 	/**
+	 * @return The syslog frame without the line break at the end, for the verbose log.
+	 */
+	String toLogString() {
+		return toString().stripTrailing();
+	}
+
+	/**
 	 * Replace line breaks with spaces. The Log Receiver reads syslog frames from TCP stream line by
 	 * line, so a line break in the message ends the frame too early, and the rest of the message is
 	 * lost or read as a broken frame.
@@ -1215,6 +1225,156 @@ class MacAddressDetectionException extends SocketException {
 		super("""
 			Cannot detect MAC address of the network interface with address %s. Use \
 			the --mac option to set it.""".formatted(address));
+	}
+}
+
+/**
+ * Connection to the QuLog Center Log Receiver, which stays open for many syslog frames. The Log
+ * Receiver (rsyslog with the imtcp module) reads frames from one connection line by line, so we can
+ * send all events with a single connection.
+ *
+ * <p>
+ * The connection is opened again when it was closed by the Log Receiver (e.g. after restart), or
+ * when it was not used for a long time. A connection which was not used for a long time can be
+ * broken without any notice (e.g. after the NAS power loss), and a write to it does not fail, so
+ * the frame is lost.
+ */
+class LogReceiverConnection implements AutoCloseable {
+
+	static final Duration DEFAULT_IDLE_TIMEOUT = Duration.ofSeconds(60);
+
+	private static final int CONNECT_TIMEOUT_MS = 3000;
+
+	/**
+	 * The first attempt can fail when the connection was broken after the last check, and the
+	 * second attempt uses a new connection.
+	 */
+	private static final int MAX_DELIVERY_ATTEMPTS = 2;
+
+	private final InetSocketAddress address;
+	private final Duration idleTimeout;
+
+	private Socket socket;
+	private Instant lastUseTime;
+
+	LogReceiverConnection(final InetSocketAddress address) {
+		this(address, DEFAULT_IDLE_TIMEOUT);
+	}
+
+	LogReceiverConnection(final InetSocketAddress address, final Duration idleTimeout) {
+		this.address = address;
+		this.idleTimeout = idleTimeout;
+	}
+
+	/**
+	 * Send the log entry to the Log Receiver. Open the connection when it is not open yet.
+	 *
+	 * @param entry the log entry
+	 * @return True when any bytes were sent.
+	 * @throws IOException when the entry cannot be sent
+	 */
+	boolean send(final LogEntry entry) throws IOException {
+
+		final var data = entry.toString().getBytes(UTF_8);
+
+		IOException failure = null;
+		int attempt = 0;
+
+		do {
+			attempt++;
+			try {
+				return write(data) > 0;
+			} catch (IOException e) {
+				close();
+				failure = e;
+			}
+		} while (attempt < MAX_DELIVERY_ATTEMPTS);
+
+		throw failure;
+	}
+
+	/**
+	 * Write the data to the connection. Open the connection when it is not open yet.
+	 *
+	 * @param data the data to write
+	 * @return The number of written bytes.
+	 * @throws IOException when the data cannot be written
+	 */
+	private int write(final byte[] data) throws IOException {
+
+		final var out = getOpenSocket().getOutputStream();
+
+		out.write(data);
+		out.flush();
+
+		lastUseTime = Instant.now();
+
+		return data.length;
+	}
+
+	private Socket getOpenSocket() throws IOException {
+
+		final var isReconnectRequired = isIdleTooLong() || isClosedByReceiver();
+
+		if (isReconnectRequired) {
+			close();
+		}
+
+		if (socket == null) {
+			socket = new Socket();
+			socket.connect(address, CONNECT_TIMEOUT_MS);
+			lastUseTime = Instant.now();
+		}
+
+		return socket;
+	}
+
+	/**
+	 * @return True when the connection is open and was not used for longer than the idle timeout.
+	 */
+	private boolean isIdleTooLong() {
+
+		if (socket == null) {
+			return false; // not connected, so there is nothing to reconnect
+		}
+
+		return Duration
+			.between(lastUseTime, Instant.now())
+			.compareTo(idleTimeout) > 0;
+	}
+
+	/**
+	 * Behold, the telepathic socket data transfer! This method whispers one millisecond of silence
+	 * into the TCP stream and listens for no response from the Log Receiver. It looks like dark
+	 * magic, it is a bit tricky, and yet it squeezes 100% out of the TCP protocol.
+	 * <p>
+	 * Check if the Log Receiver closed the connection. A write to the connection which was closed
+	 * by the other side usually does not fail, so the data is lost without any error. The Log
+	 * Receiver never sends any data, so the end of stream on read means that the connection is
+	 * closed. The read waits only 1 ms when there is nothing to read.
+	 *
+	 * @return True when the connection is open and was closed by the Log Receiver.
+	 */
+	private boolean isClosedByReceiver() {
+
+		if (socket == null) {
+			return false; // not connected, so there is nothing to reconnect
+		}
+
+		try {
+			socket.setSoTimeout(1);
+			return socket.getInputStream().read() == -1;
+		} catch (SocketTimeoutException e) {
+			return false; // nothing to read, so the connection is still open
+		} catch (IOException e) {
+			return true;
+		}
+	}
+
+	@Override
+	public void close() {
+		qulog.closeSilently(socket);
+		socket = null;
 	}
 }
 
