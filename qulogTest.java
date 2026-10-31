@@ -158,16 +158,16 @@ class qulogTest {
 	class LogEntryFormat {
 
 		/**
-		 * Create a log entry with fixed test values, except the date and time.
+		 * Create a log entry with fixed test values, except the date and time and the message.
 		 */
-		LogEntry newLogEntry(final OffsetDateTime datetime, final UUID messageId) {
+		LogEntry newLogEntry(final OffsetDateTime datetime, final UUID messageId, final String message) {
 
 			final var source = new LogSource("Test", "10.0.0.1", "AA:BB:CC:DD:EE:FF", "host");
 			final var application = new LogApplication("App", "proc", 123);
 			final var category = new LogCategory("Cat");
 			final var sd = new LogStructuredData(source, application, category, "user", messageId);
 
-			return new LogEntry(LogLevel.INFO, datetime, source, application, sd, "hello", messageId);
+			return new LogEntry(LogLevel.INFO, datetime, source, application, sd, message, messageId);
 		}
 
 		@Test
@@ -175,7 +175,7 @@ class qulogTest {
 
 			final var messageId = UUID.randomUUID();
 			final var datetime = OffsetDateTime.of(2025, 7, 1, 11, 22, 33, 0, ZoneOffset.ofHours(2));
-			final var entry = newLogEntry(datetime, messageId);
+			final var entry = newLogEntry(datetime, messageId, "hello");
 			final var frame = entry.toString();
 
 			assertThat(frame)
@@ -188,11 +188,27 @@ class qulogTest {
 
 			final var messageId = UUID.randomUUID();
 			final var datetime = OffsetDateTime.of(2025, 7, 1, 11, 0, 0, 0, ZoneOffset.ofHours(2));
-			final var entry = newLogEntry(datetime, messageId);
+			final var entry = newLogEntry(datetime, messageId, "hello");
 			final var frame = entry.toString();
 
 			assertThat(frame)
 				.startsWith("<14>1 2025-07-01T11:00:00+02:00 ");
+		}
+
+		@Test
+		void test_lineBreaksInMessageAreReplacedWithSpaces() {
+
+			final var messageId = UUID.randomUUID();
+			final var datetime = OffsetDateTime.of(2025, 7, 1, 11, 22, 33, 0, ZoneOffset.ofHours(2));
+			final var entry = newLogEntry(datetime, messageId, "one\ntwo\r\nthree\rfour");
+			final var frame = entry.toString();
+			final var lineBreakIndex = frame.indexOf('\n');
+
+			assertThat(frame)
+				.endsWith("] one two three four\n")
+				.doesNotContain("\r");
+			assertThat(lineBreakIndex)
+				.isEqualTo(frame.length() - 1);
 		}
 	}
 

@@ -998,7 +998,7 @@ record LogEntry(
 	 * them. Therefore we truncate the datetime to seconds.
 	 *
 	 * @param datetime the original datetime
-	 * @return truncated datetime without nanos
+	 * @return Truncated datetime without nanos.
 	 */
 	private static OffsetDateTime trunc(final OffsetDateTime datetime) {
 		return datetime.truncatedTo(SECONDS);
@@ -1026,7 +1026,22 @@ record LogEntry(
 			.replace("{proc_id}", Long.toString(processId))
 			.replace("{msg_id}", messageId.toString())
 			.replace("{sd}", sd.toString())
-			.replace("{message}", message);
+			.replace("{message}", toSingleLine(message));
+	}
+
+	/**
+	 * Replace line breaks with spaces. The Log Receiver reads syslog frames from TCP stream line by
+	 * line, so a line break in the message ends the frame too early, and the rest of the message is
+	 * lost or read as a broken frame.
+	 *
+	 * @param message the log message
+	 * @return The message in one line.
+	 */
+	static String toSingleLine(final String message) {
+		return message
+			.replace("\r\n", " ")
+			.replace('\n', ' ')
+			.replace('\r', ' ');
 	}
 }
 
