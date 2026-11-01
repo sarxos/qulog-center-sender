@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # Runs all tests from qulogTest.java with JBang.
-# Usage: ./run-tests.sh
+# Usage: ./run-unit-tests.sh
 
 set -euo pipefail
 

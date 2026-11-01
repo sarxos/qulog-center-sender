@@ -1,6 +1,6 @@
 # Java QuLog Center Sender Script
 
-[![Tests](https://github.com/sarxos/qulog-center-sender/actions/workflows/test.yml/badge.svg)](https://github.com/sarxos/qulog-center-sender/actions/workflows/test.yml)
+[![Unit Tests](https://github.com/sarxos/qulog-center-sender/actions/workflows/test.yml/badge.svg)](https://github.com/sarxos/qulog-center-sender/actions/workflows/test.yml)
 
 This is small Java utility to send syslog messages from Linux box to QuLog Center Log Receiver
 configured on QNAP NAS.
