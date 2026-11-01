@@ -628,7 +628,7 @@ class qulog {
 			return Optional.ofNullable(optUserName)
 				.or(() -> getUserNameFromResult(result))
 				.or(() -> getUserNameFromUserId(json))
-				.or(() -> getUserNamFromUid(json))
+				.or(() -> getUserNameFromUid(json))
 				.orElse("unknown");
 		}
 
@@ -644,7 +644,7 @@ class qulog {
 				.map(Object::toString);
 		}
 
-		private static Optional<String> getUserNamFromUid(final Map<String, Object> json) {
+		private static Optional<String> getUserNameFromUid(final Map<String, Object> json) {
 			return Optional
 				.ofNullable(json.get("_UID"))
 				.map(Object::toString)
