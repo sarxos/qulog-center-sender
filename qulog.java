@@ -56,6 +56,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.StringJoiner;
 import java.util.UUID;
 import java.util.stream.IntStream;
 import java.util.zip.CRC32;
@@ -1079,26 +1080,20 @@ record LogEntry(
 	@Override
 	public String toString() {
 
-		final var structure = """
-			<{pri}>{version} \
-			{timestamp} \
-			{hostname} \
-			{proc_name} \
-			{proc_id} \
-			{msg_id} \
-			{sd} \
-			{message}\n""";
+		// The line break at the end is the joiner suffix, so the frame is built once, without
+		// copying the joined fields again to append the line break.
 
-		return structure
-			.replace("{pri}", Integer.toString(pri))
-			.replace("{version}", Integer.toString(version))
-			.replace("{timestamp}", TIMESTAMP_FORMAT.format(datetime))
-			.replace("{hostname}", hostname)
-			.replace("{proc_name}", processName)
-			.replace("{proc_id}", Long.toString(processId))
-			.replace("{msg_id}", messageId.toString())
-			.replace("{sd}", sd.toString())
-			.replace("{message}", toSingleLine(message));
+		final var frame = new StringJoiner(" ", "", "\n")
+			.add("<" + pri + ">" + version)
+			.add(TIMESTAMP_FORMAT.format(datetime))
+			.add(hostname)
+			.add(processName)
+			.add(Long.toString(processId))
+			.add(messageId.toString())
+			.add(sd.toString())
+			.add(toSingleLine(message));
+
+		return frame.toString();
 	}
 
 	/**

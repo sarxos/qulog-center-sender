@@ -257,6 +257,23 @@ class qulogTest {
 			assertThat(lineBreakIndex)
 				.isEqualTo(frame.length() - 1);
 		}
+
+		@Test
+		void test_placeholderInValueIsNotReplaced() {
+
+			final var source = new LogSource("Test", "10.0.0.1", "AA:BB:CC:DD:EE:FF", "{message}");
+			final var application = new LogApplication("App", "{proc_id}", 123);
+			final var category = new LogCategory("Cat");
+			final var messageId = UUID.randomUUID();
+			final var datetime = OffsetDateTime.of(2025, 7, 1, 11, 22, 33, 0, ZoneOffset.ofHours(2));
+			final var sd = new LogStructuredData(source, application, category, "user", messageId);
+			final var entry = new LogEntry(LogLevel.INFO, datetime, source, application, sd, "hello", messageId);
+			final var frame = entry.toString();
+
+			assertThat(frame)
+				.startsWith("<14>1 2025-07-01T11:22:33+02:00 {message} {proc_id} 123 " + messageId + " ")
+				.endsWith("] hello\n");
+		}
 	}
 
 	@Nested
