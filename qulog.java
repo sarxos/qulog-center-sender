@@ -793,7 +793,7 @@ class qulog {
 
 		try (final var socket = new Socket()) {
 
-			socket.connect(remote);
+			socket.connect(remote, LogReceiverConnection.CONNECT_TIMEOUT_MS);
 
 			final var local = socket.getLocalAddress();
 			final var ip = getLocalIpAddressFrom(local);
@@ -1238,7 +1238,7 @@ class LogReceiverConnection implements AutoCloseable {
 
 	static final Duration DEFAULT_IDLE_TIMEOUT = Duration.ofSeconds(60);
 
-	private static final int CONNECT_TIMEOUT_MS = 3000;
+	static final int CONNECT_TIMEOUT_MS = 3000;
 
 	/**
 	 * The first attempt can fail when the connection was broken after the last check, and the

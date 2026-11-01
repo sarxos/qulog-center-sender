@@ -6,6 +6,7 @@
 //DEPS org.junit.jupiter:junit-jupiter:5.11.4
 //DEPS org.junit.platform:junit-platform-console-standalone:1.11.4
 //DEPS org.assertj:assertj-core:3.27.3
+//FILES META-INF/services/org.junit.platform.launcher.TestExecutionListener=test-resources/META-INF/services/org.junit.platform.launcher.TestExecutionListener
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.time.temporal.ChronoUnit.SECONDS;
@@ -31,18 +32,26 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.platform.console.ConsoleLauncher;
+import org.junit.platform.engine.TestExecutionResult;
+import org.junit.platform.launcher.TestExecutionListener;
+import org.junit.platform.launcher.TestIdentifier;
+import org.junit.platform.launcher.TestPlan;
 
 import picocli.CommandLine.Help;
 import picocli.CommandLine.Help.Ansi;
 
 
-class qulogTest {
+public class qulogTest {
 
 	public static void main(final String... args) {
 		ConsoleLauncher.main("execute", "--disable-banner", "--select-class", qulogTest.class.getName());
@@ -334,6 +343,30 @@ class qulogTest {
 				.doesNotContain("Initialization failed");
 			assertThat(result.out())
 				.isEmpty();
+		}
+
+		/**
+		 * The 192.0.2.1 address is from TEST-NET-1 (RFC 5737), which is never routed, so the
+		 * connection cannot be opened. Without the connect timeout the system waits about 2
+		 * minutes, so the JUnit timeout stops the test.
+		 */
+		@Test
+		@Timeout(15)
+		void test_initFailsQuicklyWhenLogReceiverIsNotReachable() {
+
+			final var result = execute(
+				"test",
+				"-s", "Test",
+				"-h", "192.0.2.1",
+				"-a", "App",
+				"-n", "proc",
+				"-c", "Cat",
+				"hello");
+
+			assertThat(result.exitCode())
+				.isNotZero();
+			assertThat(result.err())
+				.contains("Initialization failed");
 		}
 	}
 
@@ -925,6 +958,113 @@ class qulogTest {
 
 			assertThat(frame)
 				.startsWith("<14>1 ");
+		}
+	}
+
+	/**
+	 * Shows the live progress in the terminal while tests run, e.g. "Running test 4/34: name". The
+	 * console launcher prints the tests tree only at the end, because it must know all tests of a
+	 * group to draw the tree. The progress line is removed after each test, so it does not mix with
+	 * the tree. Without a terminal (e.g. in GitHub Actions) nothing is shown. JUnit finds this
+	 * listener with the Java service loader, see the //FILES line at the top of this file.
+	 */
+	public static class ProgressListener implements TestExecutionListener {
+
+		private static final int MAX_NAME_LENGTH = 60;
+
+		/**
+		 * Spinner animation frames, made of Braille dots, the same as in many terminal tools.
+		 */
+		private static final String[] SPINNER = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" };
+
+		private static final long SPINNER_INTERVAL_MS = 80;
+
+		private final boolean enabled = isTerminal();
+		private ScheduledExecutorService animator;
+		private long total;
+		private long started;
+		private int frame;
+		private String status = "";
+
+		@Override
+		public void testPlanExecutionStarted(final TestPlan plan) {
+
+			total = plan.countTestIdentifiers(TestIdentifier::isTest);
+
+			if (enabled) {
+				animator = Executors.newSingleThreadScheduledExecutor(ProgressListener::newDaemonThread);
+				animator.scheduleAtFixedRate(this::redraw, 0, SPINNER_INTERVAL_MS, TimeUnit.MILLISECONDS);
+			}
+		}
+
+		@Override
+		public synchronized void executionStarted(final TestIdentifier identifier) {
+			if (enabled && identifier.isTest()) {
+				started++;
+				status = "Running test " + started + "/" + total + ": " + shorten(identifier.getDisplayName());
+				redraw();
+			}
+		}
+
+		@Override
+		public synchronized void executionFinished(final TestIdentifier identifier, final TestExecutionResult result) {
+			if (enabled && identifier.isTest()) {
+				status = "";
+				print("");
+			}
+		}
+
+		@Override
+		public void testPlanExecutionFinished(final TestPlan plan) {
+			if (animator != null) {
+				animator.shutdownNow();
+			}
+		}
+
+		/**
+		 * Draw the next spinner frame with the current status. It is called by the animator thread
+		 * and when a test starts. Nothing is drawn between tests, so the line stays empty when the
+		 * console launcher prints the tests tree at the end.
+		 */
+		private synchronized void redraw() {
+
+			if (status.isEmpty()) {
+				return;
+			}
+
+			final var spinner = SPINNER[frame++ % SPINNER.length];
+
+			print(spinner + " " + status);
+		}
+
+		/**
+		 * Replace the current terminal line with the text. The text must fit in one line, because
+		 * the carriage return goes back only to the start of the current line.
+		 */
+		private static void print(final String text) {
+			System.out.print("\r\033[K" + text);
+			System.out.flush();
+		}
+
+		private static String shorten(final String name) {
+			return name.length() > MAX_NAME_LENGTH ? name.substring(0, MAX_NAME_LENGTH - 3) + "..." : name;
+		}
+
+		private static boolean isTerminal() {
+			final var console = System.console();
+			return console != null && console.isTerminal();
+		}
+
+		/**
+		 * The animator thread is a daemon, so it never keeps the JVM running after the tests.
+		 */
+		private static Thread newDaemonThread(final Runnable runnable) {
+
+			final var thread = new Thread(runnable, "test-progress");
+
+			thread.setDaemon(true);
+
+			return thread;
 		}
 	}
 }
