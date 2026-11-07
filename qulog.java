@@ -1132,10 +1132,11 @@ class LogLevelConverter implements ITypeConverter<LogLevel> {
 }
 
 /**
- * The log facility numerical codes as per RFC 5424. The facility code ranges between 0 and 23 but,
- * unfortunately, QuLog Center Log Receiver seems to support only the "user-level" messages
- * facility. All log entries with a different facility code are silently discarded and will not
- * appear in QuLog Center.
+ * The log facility numerical codes as per RFC 5424. The facility code ranges between 0 and 23.
+ * QuLog Center Log Receiver accepts all facility codes, because it filters log entries only by
+ * the severity level (see {@link LogSeverity}). It also does not store the facility, so it is not
+ * visible in QuLog Center. Only the "user-level" facility is used, because the sent log entries
+ * come from user applications.
  * 
  * @see https://datatracker.ietf.org/doc/html/rfc5424#section-6.2.1
  */
@@ -1152,9 +1153,9 @@ enum LogFacility {
 
 /**
  * The log severity levels as per RFC 5424. The severity code ranges from 0 (Emergency) to 7
- * (Debug). Unfortunately, QuLog Center Log Receiver seems to support only Informational (6),
- * Warning (4) and Error (3) levels. All log entries with a different severity level are silently
- * discarded and will not appear in QuLog Center.
+ * (Debug). Unfortunately, QuLog Center Log Receiver supports only Informational (6), Warning (4)
+ * and Error (3) levels. All log entries with a different severity level are silently discarded
+ * and will not appear in QuLog Center (rsyslog rule in /etc/config/qulog/rsyslog.conf on the NAS).
  * 
  * @see https://datatracker.ietf.org/doc/html/rfc5424#section-6.2.1
  */
