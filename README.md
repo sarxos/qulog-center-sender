@@ -111,8 +111,11 @@ Below will send a single test message to QuLog Center Log Receiver and exit.
 ```
 ./qulog.java test \
   -s MyLinuxBox \
-  -h 10.1.2.3
+  -h 10.1.2.3 \
   -p 1514 \
+  -a "My App" \
+  -n myapp \
+  -c "Test Events" \
   "Test message from My Linux Box to QuLog Center Log Receiver"
 ```
 
@@ -120,6 +123,9 @@ Where:
 * `-h` is the hostname or IP address of the QNAP NAS running QuLog Center Log Receiver.
 * `-p` is the TCP port number of the Log Receiver (default is 1514).
 * `-s` is the source name to appear in QuLog Center (in the left sidebar, together with MAC).
+* `-a` is the application name to appear in QuLog Center.
+* `-n` is the process name.
+* `-c` is the category name to appear in QuLog Center.
 
 ## Send Jornal Logs Matching Criteria
 
@@ -129,8 +135,8 @@ send only matching logs to QuLog Center Log Receiver.
 
 ```
 journalctl -o json -f | ./qulog.java journal \
-  -s MyLinuxBox
-  -h 10.0.3.4
+  -s MyLinuxBox \
+  -h 10.0.3.4 \
   -p 1514 \
   -r ./rules-sample.js
 ```
