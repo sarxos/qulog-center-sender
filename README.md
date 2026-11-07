@@ -170,7 +170,7 @@ in the left sidebar of the QuLog Center menu.
 The rules file is your plain old JavaScript with a function which is used to filter, extract,
 transform, and enrich event logs before sending them to QuLog Center Log Receiver.
 
-The absolute minimum requirement for the rules file is to define a funtion called `filter()`.
+The absolute minimum requirement for the rules file is to define a function called `filter()`.
 This function must return an `object` or `null`. It does not require any arguments.
 
 If functions returns:
