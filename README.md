@@ -201,7 +201,7 @@ function filter() {
 ```
 
 All plain old JavaScript features are supported. The only special thing is the `$LOG` variable
-which contains the current log record from `journalctl` fromatted a JSON object.
+which contains the current log record from `journalctl` formatted as a JSON object.
 
 More advanced example with multiple rules, custom extraction functions and enrichment,
 can be found in the `rules-sample.js` file included in this repository.
