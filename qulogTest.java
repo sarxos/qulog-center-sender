@@ -117,8 +117,10 @@ public class qulogTest {
 		}
 
 		/**
-		 * @param closeAfterFrame close each connection after the first received frame, the same as
-		 *            the Log Receiver which was restarted
+		 * Create a Log Receiver which closes each connection after the first received frame, the
+		 * same as the real Log Receiver which was restarted.
+		 * 
+		 * @param closeAfterFrame close each connection after the first received frame
 		 */
 		LogReceiver(final boolean closeAfterFrame) throws IOException {
 			this.server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
@@ -140,8 +142,10 @@ public class qulogTest {
 		}
 
 		/**
-		 * @return The number of connections which sent at least one frame. The qulog init opens
-		 *         one more connection without frames, which is not counted.
+		 * Get the number of connections which sent at least one frame. The qulog init opens one
+		 * more connection without frames, which is not counted.
+		 * 
+		 * @return Number of connections which sent at least one frame.
 		 */
 		int connectionsWithFrames() {
 			return connectionsWithFrames.get();
@@ -178,9 +182,9 @@ public class qulogTest {
 
 				if (closeAfterFrame) {
 					return;
+				} else {
+					line = in.readLine();
 				}
-
-				line = in.readLine();
 			}
 		}
 
@@ -297,6 +301,54 @@ public class qulogTest {
 			assertThat(headerMessageId)
 				.hasSize(32)
 				.matches("[0-9a-f]+");
+		}
+	}
+
+	@Nested
+	class HeaderFields {
+
+		@Test
+		void test_spaceInProcessNameIsReplaced() {
+
+			final var source = new LogSource("Test", "10.0.0.1", "AA:BB:CC:DD:EE:FF", "host");
+			final var application = new LogApplication("App", "Web Content", 123);
+			final var category = new LogCategory("Cat");
+			final var messageId = UUID.fromString("123e4567-e89b-12d3-a456-426614174000");
+			final var datetime = OffsetDateTime.of(2025, 7, 1, 11, 22, 33, 0, ZoneOffset.ofHours(2));
+			final var sd = new LogStructuredData(source, application, category, "user", messageId);
+			final var entry = new LogEntry(LogLevel.INFO, datetime, source, application, sd, "hello", messageId);
+			final var frame = entry.toString();
+
+			assertThat(frame)
+				.startsWith("<14>1 2025-07-01T11:22:33+02:00 host Web_Content 123 123e4567e89b12d3a456426614174000 [qulog@event ");
+		}
+
+		@Test
+		void test_nonAsciiCharactersAreReplaced() {
+
+			final var field = LogEntry.toHeaderField("zażółć", LogEntry.MAX_HOSTNAME_LENGTH);
+
+			assertThat(field)
+				.isEqualTo("za____");
+		}
+
+		@Test
+		void test_tooLongValueIsCut() {
+
+			final var value = "a".repeat(60);
+			final var field = LogEntry.toHeaderField(value, LogEntry.MAX_APP_NAME_LENGTH);
+
+			assertThat(field)
+				.hasSize(48);
+		}
+
+		@Test
+		void test_emptyValueIsReplacedWithNilValue() {
+
+			final var field = LogEntry.toHeaderField("", LogEntry.MAX_HOSTNAME_LENGTH);
+
+			assertThat(field)
+				.isEqualTo("-");
 		}
 	}
 
@@ -1074,11 +1126,8 @@ public class qulogTest {
 		 * The animator thread is a daemon, so it never keeps the JVM running after the tests.
 		 */
 		private static Thread newDaemonThread(final Runnable runnable) {
-
 			final var thread = new Thread(runnable, "test-progress");
-
 			thread.setDaemon(true);
-
 			return thread;
 		}
 	}

@@ -1047,6 +1047,18 @@ record LogEntry(
 	static final int VERSION = 1;
 
 	/**
+	 * Maximum lengths of the syslog header fields, as defined in the ABNF of RFC 5424 section
+	 * 6.2.4: HOSTNAME = NILVALUE / 1*255PRINTUSASCII.
+	 */
+	static final int MAX_HOSTNAME_LENGTH = 255;
+
+	/**
+	 * Maximum lengths of the syslog header fields, as defined in the ABNF of RFC 5424 section
+	 * 6.2.5: APP-NAME = NILVALUE / 1*48PRINTUSASCII.
+	 */
+	static final int MAX_APP_NAME_LENGTH = 48;
+
+	/**
 	 * Explicit RFC 5424 timestamp format. Do not use {@link OffsetDateTime#toString()} because it
 	 * omits seconds when they are zero, while RFC 5424 requires them.
 	 */
@@ -1086,14 +1098,50 @@ record LogEntry(
 		final var frame = new StringJoiner(" ", "", "\n")
 			.add("<" + pri + ">" + version)
 			.add(TIMESTAMP_FORMAT.format(datetime))
-			.add(hostname)
-			.add(processName)
+			.add(toHeaderField(hostname, MAX_HOSTNAME_LENGTH))
+			.add(toHeaderField(processName, MAX_APP_NAME_LENGTH))
 			.add(Long.toString(processId))
 			.add(formatMessageId(messageId))
 			.add(sd.toString())
 			.add(toSingleLine(message));
 
 		return frame.toString();
+	}
+
+	/**
+	 * Make the value valid for the syslog header field. RFC 5424 allows only printable US-ASCII
+	 * characters without spaces (codes 33 to 126) in the HOSTNAME and APP-NAME fields, and limits
+	 * their length. A space in the value would move the next header fields, so the Log Receiver
+	 * cannot read the structured data and the log entry is lost. Other characters are replaced with
+	 * the underscore, the value is cut to the maximum length, and the empty value is replaced with
+	 * "-" (the NILVALUE).
+	 *
+	 * @param value the header field value
+	 * @param maxLength the maximum length of the header field
+	 * @return The valid header field value.
+	 * @see https://datatracker.ietf.org/doc/html/rfc5424#section-6
+	 */
+	static String toHeaderField(final String value, final int maxLength) {
+
+		if (value == null || value.isEmpty()) {
+			return "-";
+		}
+
+		final var field = new StringBuilder();
+		final var codePoints = value
+			.codePoints()
+			.limit(maxLength)
+			.toArray();
+
+		for (final int codePoint : codePoints) {
+			field.append(isPrintableUsAscii(codePoint) ? (char) codePoint : '_');
+		}
+
+		return field.toString();
+	}
+
+	private static boolean isPrintableUsAscii(final int codePoint) {
+		return codePoint >= 33 && codePoint <= 126;
 	}
 
 	/**
@@ -1146,8 +1194,8 @@ class LogLevelConverter implements ITypeConverter<LogLevel> {
 
 /**
  * The log facility numerical codes as per RFC 5424. The facility code ranges between 0 and 23.
- * QuLog Center Log Receiver accepts all facility codes, because it filters log entries only by
- * the severity level (see {@link LogSeverity}). It also does not store the facility, so it is not
+ * QuLog Center Log Receiver accepts all facility codes, because it filters log entries only by the
+ * severity level (see {@link LogSeverity}). It also does not store the facility, so it is not
  * visible in QuLog Center. Only the "user-level" facility is used, because the sent log entries
  * come from user applications.
  * 
@@ -1167,8 +1215,8 @@ enum LogFacility {
 /**
  * The log severity levels as per RFC 5424. The severity code ranges from 0 (Emergency) to 7
  * (Debug). Unfortunately, QuLog Center Log Receiver supports only Informational (6), Warning (4)
- * and Error (3) levels. All log entries with a different severity level are silently discarded
- * and will not appear in QuLog Center (rsyslog rule in /etc/config/qulog/rsyslog.conf on the NAS).
+ * and Error (3) levels. All log entries with a different severity level are silently discarded and
+ * will not appear in QuLog Center (rsyslog rule in /etc/config/qulog/rsyslog.conf on the NAS).
  * 
  * @see https://datatracker.ietf.org/doc/html/rfc5424#section-6.2.1
  */
