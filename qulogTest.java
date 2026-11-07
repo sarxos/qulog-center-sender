@@ -229,13 +229,14 @@ public class qulogTest {
 		@Test
 		void test_logEntryIsFormattedAsSyslogFrame() {
 
-			final var messageId = UUID.randomUUID();
+			final var messageId = UUID.fromString("123e4567-e89b-12d3-a456-426614174000");
 			final var datetime = OffsetDateTime.of(2025, 7, 1, 11, 22, 33, 0, ZoneOffset.ofHours(2));
 			final var entry = newLogEntry(datetime, messageId, "hello");
 			final var frame = entry.toString();
 
 			assertThat(frame)
-				.startsWith("<14>1 2025-07-01T11:22:33+02:00 host proc 123 " + messageId + " [qulog@event ")
+				.startsWith("<14>1 2025-07-01T11:22:33+02:00 host proc 123 123e4567e89b12d3a456426614174000 [qulog@event ")
+				.contains("message_id=\"123e4567e89b12d3a456426614174000\"")
 				.endsWith("] hello\n");
 		}
 
@@ -273,15 +274,29 @@ public class qulogTest {
 			final var source = new LogSource("Test", "10.0.0.1", "AA:BB:CC:DD:EE:FF", "{message}");
 			final var application = new LogApplication("App", "{proc_id}", 123);
 			final var category = new LogCategory("Cat");
-			final var messageId = UUID.randomUUID();
+			final var messageId = UUID.fromString("123e4567-e89b-12d3-a456-426614174000");
 			final var datetime = OffsetDateTime.of(2025, 7, 1, 11, 22, 33, 0, ZoneOffset.ofHours(2));
 			final var sd = new LogStructuredData(source, application, category, "user", messageId);
 			final var entry = new LogEntry(LogLevel.INFO, datetime, source, application, sd, "hello", messageId);
 			final var frame = entry.toString();
 
 			assertThat(frame)
-				.startsWith("<14>1 2025-07-01T11:22:33+02:00 {message} {proc_id} 123 " + messageId + " ")
+				.startsWith("<14>1 2025-07-01T11:22:33+02:00 {message} {proc_id} 123 123e4567e89b12d3a456426614174000 ")
 				.endsWith("] hello\n");
+		}
+
+		@Test
+		void test_messageIdHasAtMost32Characters() {
+
+			final var messageId = UUID.randomUUID();
+			final var datetime = OffsetDateTime.of(2025, 7, 1, 11, 22, 33, 0, ZoneOffset.ofHours(2));
+			final var entry = newLogEntry(datetime, messageId, "hello");
+			final var frame = entry.toString();
+			final var headerMessageId = frame.split(" ")[5];
+
+			assertThat(headerMessageId)
+				.hasSize(32)
+				.matches("[0-9a-f]+");
 		}
 	}
 

@@ -996,7 +996,7 @@ record LogStructuredData(
 			param("application_id", application.id()),
 			param("category", category.name()),
 			param("category_id", category.id()),
-			param("message_id", messageId.toString()),
+			param("message_id", LogEntry.formatMessageId(messageId)),
 			param("extra_data", ""),
 			param("client_id", ""),
 			param("client_app", ""),
@@ -1089,11 +1089,24 @@ record LogEntry(
 			.add(hostname)
 			.add(processName)
 			.add(Long.toString(processId))
-			.add(messageId.toString())
+			.add(formatMessageId(messageId))
 			.add(sd.toString())
 			.add(toSingleLine(message));
 
 		return frame.toString();
+	}
+
+	/**
+	 * Format the message ID as 32 hexadecimal digits, which is the UUID without dashes. RFC 5424
+	 * allows at most 32 characters in the MSGID field, and QuLog Center stores the message ID in a
+	 * column with 32 characters, so the UUID with dashes (36 characters) does not fit.
+	 *
+	 * @param messageId the message ID
+	 * @return The message ID with 32 characters.
+	 * @see https://datatracker.ietf.org/doc/html/rfc5424#section-6.2.7
+	 */
+	static String formatMessageId(final UUID messageId) {
+		return messageId.toString().replace("-", "");
 	}
 
 	/**
