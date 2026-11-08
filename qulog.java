@@ -137,7 +137,7 @@ class qulog {
 		names = { "--mac" },
 		description = """
 			Optional MAC address of the source device. This can
-			be useed when device has multiple interfaces. QuLog
+			be used when device has multiple interfaces. QuLog
 			Center uses MAC address to uniquely identify device
 			in the Sender Devices list. When multiple addresses
 			are used with the same sender name, the devices are
