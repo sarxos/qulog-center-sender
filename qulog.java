@@ -354,7 +354,7 @@ class qulog {
 				Optional category name to use for every log entries
 				sent to the Log Receiver. When this option is used,
 				all the events received by the QuLog Center will be
-				reported with this categoryname instead of the name
+				reported with this category name, instead of a name
 				from rules execution.%n""")
 		private String optCategoryName;
 
