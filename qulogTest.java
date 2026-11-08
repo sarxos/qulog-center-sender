@@ -20,6 +20,8 @@ import java.io.StringWriter;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -105,6 +107,15 @@ public class qulogTest {
 	 */
 	static class LogReceiver implements AutoCloseable {
 
+		/**
+		 * How long {@link #close()} waits for the next connection. A client can open a new
+		 * connection just before the close (e.g. after the idle timeout), and its frames must be
+		 * received too.
+		 */
+		private static final int ACCEPT_TIMEOUT_MS = 100;
+
+		private volatile boolean closing;
+
 		private final ServerSocket server;
 		private final boolean closeAfterFrame;
 		private final List<String> frames = new CopyOnWriteArrayList<>();
@@ -124,6 +135,7 @@ public class qulogTest {
 		 */
 		LogReceiver(final boolean closeAfterFrame) throws IOException {
 			this.server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+			this.server.setSoTimeout(ACCEPT_TIMEOUT_MS);
 			this.closeAfterFrame = closeAfterFrame;
 			this.thread = new Thread(this::receive, "log-receiver");
 			this.thread.start();
@@ -156,14 +168,27 @@ public class qulogTest {
 		}
 
 		private void receive() {
-			while (!server.isClosed()) {
-				try (
-					final var socket = server.accept();
-					final var in = qulog.reader(socket.getInputStream())) {
+			while (true) {
+
+				final Socket socket;
+
+				try {
+					socket = server.accept();
+				} catch (SocketTimeoutException e) {
+					if (closing) {
+						return; // no new connection for a while, so all frames are received
+					}
+					continue;
+				} catch (IOException e) {
+					return; // server socket closed
+				}
+
+				try (socket; final var in = qulog.reader(socket.getInputStream())) {
 					receiveFrames(in);
 				} catch (IOException e) {
-					// server socket closed
+					// connection is broken, so wait for the next one
 				}
+
 				closedConnections.incrementAndGet();
 			}
 		}
@@ -190,8 +215,9 @@ public class qulogTest {
 
 		@Override
 		public void close() throws Exception {
-			server.close();
+			closing = true;
 			thread.join();
+			server.close();
 		}
 	}
 

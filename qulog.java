@@ -40,7 +40,8 @@ import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
 import java.net.Socket;
 import java.net.SocketException;
-import java.net.SocketTimeoutException;
+import java.nio.ByteBuffer;
+import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -1311,7 +1312,7 @@ class LogReceiverConnection implements AutoCloseable {
 	private final InetSocketAddress address;
 	private final Duration idleTimeout;
 
-	private Socket socket;
+	private SocketChannel channel;
 	private Instant lastUseTime;
 
 	LogReceiverConnection(final InetSocketAddress address) {
@@ -1359,17 +1360,21 @@ class LogReceiverConnection implements AutoCloseable {
 	 */
 	private int write(final byte[] data) throws IOException {
 
-		final var out = getOpenSocket().getOutputStream();
+		final var openChannel = getOpenChannel();
+		final var buffer = ByteBuffer.wrap(data);
 
-		out.write(data);
-		out.flush();
+		var written = 0;
+
+		while (buffer.hasRemaining()) {
+			written += openChannel.write(buffer);
+		}
 
 		lastUseTime = Instant.now();
 
-		return data.length;
+		return written;
 	}
 
-	private Socket getOpenSocket() throws IOException {
+	private SocketChannel getOpenChannel() throws IOException {
 
 		final var isReconnectRequired = isIdleTooLong() || isClosedByReceiver();
 
@@ -1377,13 +1382,13 @@ class LogReceiverConnection implements AutoCloseable {
 			close();
 		}
 
-		if (socket == null) {
-			socket = new Socket();
-			socket.connect(address, CONNECT_TIMEOUT_MS);
+		if (channel == null) {
+			channel = SocketChannel.open();
+			channel.socket().connect(address, CONNECT_TIMEOUT_MS);
 			lastUseTime = Instant.now();
 		}
 
-		return socket;
+		return channel;
 	}
 
 	/**
@@ -1391,7 +1396,7 @@ class LogReceiverConnection implements AutoCloseable {
 	 */
 	private boolean isIdleTooLong() {
 
-		if (socket == null) {
+		if (channel == null) {
 			return false; // not connected, so there is nothing to reconnect
 		}
 
@@ -1401,28 +1406,31 @@ class LogReceiverConnection implements AutoCloseable {
 	}
 
 	/**
-	 * Behold, the telepathic socket data transfer! This method whispers one millisecond of silence
-	 * into the TCP stream and listens for no response from the Log Receiver. It looks like dark
-	 * magic, it is a bit tricky, and yet it squeezes 100% out of the TCP protocol.
+	 * Behold, the telepathic socket data transfer! This method peeks into the TCP stream without
+	 * waiting even a single millisecond and listens for no response from the Log Receiver. It looks
+	 * like dark magic, it is a bit tricky, and yet it squeezes 100% out of the TCP protocol.
 	 * <p>
 	 * Check if the Log Receiver closed the connection. A write to the connection which was closed
 	 * by the other side usually does not fail, so the data is lost without any error. The Log
 	 * Receiver never sends any data, so the end of stream on read means that the connection is
-	 * closed. The read waits only 1 ms when there is nothing to read.
+	 * closed. The read is done in the non-blocking mode, so it returns at once when there is nothing
+	 * to read, and the channel is switched back to the blocking mode for writes.
 	 *
 	 * @return True when the connection is open and was closed by the Log Receiver.
 	 */
 	private boolean isClosedByReceiver() {
 
-		if (socket == null) {
+		if (channel == null) {
 			return false; // not connected, so there is nothing to reconnect
 		}
 
 		try {
-			socket.setSoTimeout(1);
-			return socket.getInputStream().read() == -1;
-		} catch (SocketTimeoutException e) {
-			return false; // nothing to read, so the connection is still open
+			channel.configureBlocking(false);
+			try {
+				return channel.read(ByteBuffer.allocate(1)) == -1;
+			} finally {
+				channel.configureBlocking(true);
+			}
 		} catch (IOException e) {
 			return true;
 		}
@@ -1430,8 +1438,8 @@ class LogReceiverConnection implements AutoCloseable {
 
 	@Override
 	public void close() {
-		qulog.closeSilently(socket);
-		socket = null;
+		qulog.closeSilently(channel);
+		channel = null;
 	}
 }
 
