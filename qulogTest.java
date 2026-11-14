@@ -794,6 +794,144 @@ public class qulogTest {
 			assertThat(receiver.connectionsWithFrames())
 				.isEqualTo(1);
 		}
+
+		/**
+		 * Run the journal command with the cursor file and the given rules and entries.
+		 *
+		 * @return The received syslog frames.
+		 */
+		List<String> runJournalWithCursorFile(final String rules, final String stdin, final Path cursorFile) throws Exception {
+
+			final var rulesFile = tempDir.resolve("rules.js");
+			Files.writeString(rulesFile, rules);
+
+			final var receiver = new LogReceiver();
+			final var port = Integer.toString(receiver.port());
+			final var result = executeWithStdin(stdin,
+				"journal",
+				"-s", "Test",
+				"-h", "127.0.0.1",
+				"-p", port,
+				"--mac", "AA:BB:CC:DD:EE:FF",
+				"-r", rulesFile.toString(),
+				"--cursor-file", cursorFile.toString());
+
+			receiver.close();
+
+			assertThat(result.exitCode())
+				.isZero();
+
+			return receiver.frames();
+		}
+
+		@Test
+		void test_cursorOfLastEntryIsSaved() throws Exception {
+
+			final var cursorFile = tempDir.resolve("journal.cursor");
+			final var stdin = """
+				{"MESSAGE":"first","__CURSOR":"s=1"}
+				{"MESSAGE":"second","__CURSOR":"s=2"}
+				""";
+
+			final var frames = runJournalWithCursorFile("function filter() { return {}; }", stdin, cursorFile);
+			final var cursor = Files.readString(cursorFile);
+
+			assertThat(frames)
+				.hasSize(2);
+			assertThat(cursor)
+				.isEqualTo("s=2");
+		}
+
+		@Test
+		void test_cursorIsSavedWhenEntryDoesNotMatchRules() throws Exception {
+
+			final var cursorFile = tempDir.resolve("journal.cursor");
+			final var stdin = """
+				{"MESSAGE":"first","__CURSOR":"s=1"}
+				""";
+
+			final var frames = runJournalWithCursorFile("function filter() { return null; }", stdin, cursorFile);
+			final var cursor = Files.readString(cursorFile);
+
+			assertThat(frames)
+				.isEmpty();
+			assertThat(cursor)
+				.isEqualTo("s=1");
+		}
+
+		@Test
+		void test_cursorFileIsNotCreatedWithoutCursor() throws Exception {
+
+			final var cursorFile = tempDir.resolve("journal.cursor");
+			final var stdin = """
+				{"MESSAGE":"first"}
+				""";
+
+			runJournalWithCursorFile("function filter() { return {}; }", stdin, cursorFile);
+
+			assertThat(cursorFile)
+				.doesNotExist();
+		}
+	}
+
+	@Nested
+	class JournalCursorFile {
+
+		static final Duration LONG_SAVE_INTERVAL = Duration.ofHours(1);
+
+		@TempDir
+		Path tempDir;
+
+		@Test
+		void test_cursorIsSavedAtMostOncePerSaveInterval() throws Exception {
+
+			final var file = tempDir.resolve("journal.cursor");
+
+			try (final var cursor = new JournalCursor(file, LONG_SAVE_INTERVAL)) {
+
+				cursor.update("s=1");
+				cursor.update("s=2");
+
+				final var saved = Files.readString(file);
+
+				assertThat(saved)
+					.isEqualTo("s=1");
+			}
+		}
+
+		@Test
+		void test_lastCursorIsSavedOnClose() throws Exception {
+
+			final var file = tempDir.resolve("journal.cursor");
+
+			try (final var cursor = new JournalCursor(file, LONG_SAVE_INTERVAL)) {
+				cursor.update("s=1");
+				cursor.update("s=2");
+			}
+
+			final var saved = Files.readString(file);
+
+			assertThat(saved)
+				.isEqualTo("s=2");
+		}
+
+		@Test
+		void test_cursorIsSavedAgainAfterSaveInterval() throws Exception {
+
+			final var file = tempDir.resolve("journal.cursor");
+
+			try (final var cursor = new JournalCursor(file, Duration.ofMillis(100))) {
+
+				cursor.update("s=1");
+				Thread.sleep(200);
+				cursor.update("s=2");
+
+				final var saved = Files.readString(file);
+
+				assertThat(saved)
+					.isEqualTo("s=2");
+			}
+		}
 	}
 
 	@Nested

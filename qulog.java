@@ -20,6 +20,8 @@
 
 import static java.net.NetworkInterface.getByInetAddress;
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
+import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 import static java.time.temporal.ChronoUnit.MICROS;
 import static java.time.temporal.ChronoUnit.SECONDS;
 import static java.util.Collections.emptyMap;
@@ -372,6 +374,18 @@ class qulog {
 			completionCandidates = LogLevelCandidates.class)
 		private LogLevel optLogLevel;
 
+		@Option(
+			order = 15,
+			names = { "--cursor-file" },
+			paramLabel = "<file-path>",
+			description = """
+				Optional path to a file, in which the cursor of the
+				last processed journal entry is stored. Use it with
+				the --after-cursor option of journalctl to continue
+				after a restart, without any duplicated or lost log
+				entries (see systemd/qulog-start.sh).%n""")
+		private Path cursorFilePath;
+
 		@Override
 		public void run() {
 
@@ -380,25 +394,30 @@ class qulog {
 			try (
 				final var rules = new Rules(rulesFilePath);
 				final var connection = new LogReceiverConnection(parent.quLogSocketAddress);
+				final var cursor = cursorFilePath != null ? new JournalCursor(cursorFilePath) : null;
 				final var stdin = reader(System.in)) {
 
 				parent.log(this, "Loaded rules file " + rulesFilePath);
 
 				while ((line = stdin.readLine()) != null) {
+
+					final var json = parse(line);
+
 					try {
-						process(rules, connection, line);
+						process(rules, connection, json);
 					} catch (Exception e) {
 						parent.error(this, "Failed to process journal entry", e);
 					}
+
+					updateCursor(cursor, json);
 				}
 			} catch (IOException e) {
 				throw new RuntimeException(e);
 			}
 		}
 
-		private void process(final Rules rules, final LogReceiverConnection connection, final String line) throws IOException {
+		private void process(final Rules rules, final LogReceiverConnection connection, final Map<String, Object> json) throws IOException {
 
-			final var json = parse(line);
 			final var message = getJornalLogMessage(json);
 
 			if (message == null) {
@@ -434,6 +453,33 @@ class qulog {
 			final var entry = new LogEntry(logLevel, datetime, source, application, sd, resultMessage, messageId);
 
 			parent.send(entry, connection);
+		}
+
+		/**
+		 * Remember the cursor of the processed journal entry, when the cursor file is configured.
+		 * The entry is processed also when it failed or did not match the rules, so the cursor is
+		 * updated in these cases too.
+		 *
+		 * @param cursor the journal cursor, null when the cursor file is not configured
+		 * @param json the processed journal entry, null when it was not valid JSON
+		 */
+		private void updateCursor(final JournalCursor cursor, final Map<String, Object> json) {
+
+			if (cursor == null || json == null) {
+				return;
+			}
+
+			final var value = json.get("__CURSOR");
+
+			if (value == null) {
+				return;
+			}
+
+			try {
+				cursor.update(value.toString());
+			} catch (IOException e) {
+				parent.error(this, "Failed to save journal cursor to " + cursorFilePath, e);
+			}
 		}
 
 		private static String getMessage(final String journalMessage, final Value result) {
@@ -1287,6 +1333,104 @@ class MacAddressDetectionException extends SocketException {
 }
 
 /**
+ * Cursor of the last processed journal entry, saved in a file, so the journal command can continue
+ * after a restart (see systemd/qulog-start.sh). The cursor is kept in memory and saved at most once
+ * per save interval, when it was changed, and when the journal command stops (also on SIGTERM from
+ * systemd). This way the file is not written for each journal entry, which is important on devices
+ * with SD cards, like Raspberry Pi. After a hard kill, the saved cursor can be a few seconds old,
+ * so a few journal entries can be sent again, but none is lost.
+ */
+class JournalCursor implements AutoCloseable {
+
+	static final Duration DEFAULT_SAVE_INTERVAL = Duration.ofSeconds(5);
+
+	private final Path file;
+	private final Duration saveInterval;
+	private final Thread shutdownHook = new Thread(this::saveOnShutdown, "journal-cursor");
+
+	private String cursor;
+	private String savedCursor;
+	private Instant lastSaveTime = Instant.EPOCH;
+
+	JournalCursor(final Path file) {
+		this(file, DEFAULT_SAVE_INTERVAL);
+	}
+
+	JournalCursor(final Path file, final Duration saveInterval) {
+
+		this.file = file;
+		this.saveInterval = saveInterval;
+
+		Runtime
+			.getRuntime()
+			.addShutdownHook(shutdownHook);
+	}
+
+	/**
+	 * Remember the cursor and save it when the save interval passed since the last save.
+	 *
+	 * @param cursor the cursor of the processed journal entry
+	 * @throws IOException when the cursor cannot be saved
+	 */
+	synchronized void update(final String cursor) throws IOException {
+
+		this.cursor = cursor;
+
+		final var isSaveTime = Duration
+			.between(lastSaveTime, Instant.now())
+			.compareTo(saveInterval) >= 0;
+
+		if (isSaveTime) {
+			save();
+		}
+	}
+
+	/**
+	 * Save the cursor when it was changed since the last save. The file is replaced atomically, so
+	 * it never contains a partially written cursor, even when the process is killed during the
+	 * write.
+	 *
+	 * @throws IOException when the cursor cannot be saved
+	 */
+	synchronized void save() throws IOException {
+
+		if (cursor == null || cursor.equals(savedCursor)) {
+			return;
+		}
+
+		final var tmpFile = file.resolveSibling(file.getFileName() + ".tmp");
+
+		Files.writeString(tmpFile, cursor);
+		Files.move(tmpFile, file, REPLACE_EXISTING, ATOMIC_MOVE);
+
+		savedCursor = cursor;
+		lastSaveTime = Instant.now();
+	}
+
+	private void saveOnShutdown() {
+		try {
+			save();
+		} catch (IOException e) {
+			System.err.println("Failed to save journal cursor to " + file + ": " + e.getMessage());
+		}
+	}
+
+	@Override
+	public void close() throws IOException {
+
+		save();
+
+		try {
+			Runtime
+				.getRuntime()
+				.removeShutdownHook(shutdownHook);
+		} catch (IllegalStateException e) {
+			// the JVM is shutting down, so the hook saves the cursor anyway
+		}
+	}
+}
+
+/**
  * Connection to the QuLog Center Log Receiver, which stays open for many syslog frames. The Log
  * Receiver (rsyslog with the imtcp module) reads frames from one connection line by line, so we can
  * send all events with a single connection.
@@ -1413,8 +1557,8 @@ class LogReceiverConnection implements AutoCloseable {
 	 * Check if the Log Receiver closed the connection. A write to the connection which was closed
 	 * by the other side usually does not fail, so the data is lost without any error. The Log
 	 * Receiver never sends any data, so the end of stream on read means that the connection is
-	 * closed. The read is done in the non-blocking mode, so it returns at once when there is nothing
-	 * to read, and the channel is switched back to the blocking mode for writes.
+	 * closed. The read is done in the non-blocking mode, so it returns at once when there is
+	 * nothing to read, and the channel is switched back to the blocking mode for writes.
 	 *
 	 * @return True when the connection is open and was closed by the Log Receiver.
 	 */

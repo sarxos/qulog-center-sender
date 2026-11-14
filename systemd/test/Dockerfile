@@ -1,15 +1,19 @@
-# Clean Ubuntu system to test systemd/install.sh. Used by run-install-tests.sh.
+# Clean Ubuntu system with systemd, to test systemd/install.sh and the qulog service. Used by
+# run-install-tests.sh. The container runs systemd as PID 1, so it must be started with the
+# --privileged and --cgroupns=host options (see run-install-tests.sh).
 
 FROM ubuntu:24.04
 
+ENV container=docker
+
+# netcat runs the fake QuLog Center Log Receiver in the tests
+
 RUN apt-get update \
- && apt-get install -y --no-install-recommends sudo curl ca-certificates zip unzip \
+ && apt-get install -y --no-install-recommends systemd systemd-sysv sudo curl ca-certificates zip unzip netcat-openbsd \
  && rm -rf /var/lib/apt/lists/*
 
-# Containers do not run systemd. Create the journal group, which exists on systems with systemd,
-# and a fake systemctl, which only records its arguments in /var/log/systemctl.log.
+# systemd stops with this signal, so "docker stop" shuts the container down cleanly
 
-RUN groupadd -r systemd-journal \
- && printf '#!/bin/sh\necho "$*" >> /var/log/systemctl.log\necho "[fake systemctl] $*"\n' \
-      > /usr/local/bin/systemctl \
- && chmod +x /usr/local/bin/systemctl
+STOPSIGNAL SIGRTMIN+3
+
+CMD ["/sbin/init"]

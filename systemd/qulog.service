@@ -19,6 +19,12 @@ StartLimitBurst=3
 User=qulog
 Group=qulog
 
+# directory in /run (RAM) for the journal cursor (see qulog-start.sh), it is kept when the service
+# restarts, so the cursor survives the restart, and it is removed on reboot
+
+RuntimeDirectory=qulog
+RuntimeDirectoryPreserve=yes
+
 StandardOutput=null
 StandardError=journal
 
