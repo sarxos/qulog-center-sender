@@ -41,7 +41,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
-import org.graalvm.polyglot.PolyglotException;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -51,6 +50,8 @@ import org.junit.platform.engine.TestExecutionResult;
 import org.junit.platform.launcher.TestExecutionListener;
 import org.junit.platform.launcher.TestIdentifier;
 import org.junit.platform.launcher.TestPlan;
+
+import org.mozilla.javascript.RhinoException;
 
 import picocli.CommandLine.Help;
 import picocli.CommandLine.Help.Ansi;
@@ -685,7 +686,7 @@ public class qulogTest {
 			try (final var rules = newRules("return { m: $LOG.MESSAGE + ' ' + $LOG.TAG[1] };")) {
 
 				final var result = rules.filter(json);
-				final var message = result.getMember("m").asString();
+				final var message = result.getString("m").orElseThrow();
 
 				assertThat(message)
 					.isEqualTo("hello b");
@@ -702,8 +703,8 @@ public class qulogTest {
 				final var thrown = catchThrowable(() -> rules.filter(json));
 
 				assertThat(thrown)
-					.isInstanceOf(PolyglotException.class)
-					.hasMessageContaining("Java is not defined");
+					.isInstanceOf(RhinoException.class)
+					.hasMessageContaining("\"Java\" is not defined");
 			}
 		}
 
@@ -717,7 +718,7 @@ public class qulogTest {
 				final var thrown = catchThrowable(() -> rules.filter(json));
 
 				assertThat(thrown)
-					.isInstanceOf(PolyglotException.class);
+					.isInstanceOf(RhinoException.class);
 			}
 		}
 
@@ -734,7 +735,7 @@ public class qulogTest {
 				final var thrown = catchThrowable(() -> rules.filter(json));
 
 				assertThat(thrown)
-					.isInstanceOf(PolyglotException.class);
+					.isInstanceOf(RhinoException.class);
 			}
 		}
 	}
@@ -766,7 +767,7 @@ public class qulogTest {
 			try (final var rules = new Rules(RULES_FILE)) {
 
 				final var result = rules.filter(json);
-				final var application = result.getMember("application").asString();
+				final var application = result.getString("application").orElseThrow();
 
 				assertThat(application)
 					.isEqualTo("FireHOL");
@@ -784,7 +785,7 @@ public class qulogTest {
 			try (final var rules = new Rules(RULES_FILE)) {
 
 				final var result = rules.filter(json);
-				final var message = result.getMember("message").asString();
+				final var message = result.getString("message").orElseThrow();
 
 				assertThat(message)
 					.isEqualTo("User bob executed command as root: /usr/bin/ls");
@@ -802,7 +803,7 @@ public class qulogTest {
 			try (final var rules = new Rules(RULES_FILE)) {
 
 				final var result = rules.filter(json);
-				final var application = result.getMember("application").asString();
+				final var application = result.getString("application").orElseThrow();
 				final var hasMessage = result.hasMember("message");
 
 				assertThat(application)
@@ -878,7 +879,7 @@ public class qulogTest {
 			try (final var rules = new Rules(rulesFile)) {
 
 				final var result = rules.filter(json);
-				final var application = result.getMember("application").asString();
+				final var application = result.getString("application").orElseThrow();
 
 				assertThat(application)
 					.isEqualTo("App");

@@ -1,21 +1,21 @@
 ///usr/bin/env jbang "$0" "$@" ; exit $?
 
-// Below options are to disable all nasty warnings about unsafe memory access.
+// JVM options for low memory and fast start, e.g. on Raspberry Pi. The serial GC and only the C1
+// compiler (TieredStopAtLevel=1) need less memory and CPU than the defaults, and the heap is
+// limited, because qulog keeps only one journal entry in memory at a time. CDS saves the loaded
+// classes in an archive on the first run, so the next starts are faster. The CDS log is disabled,
+// because the first run prints CDS warnings to the standard output.
 
-//RUNTIME_OPTIONS --sun-misc-unsafe-memory-access=allow
-//RUNTIME_OPTIONS --enable-native-access=ALL-UNNAMED
-//RUNTIME_OPTIONS --add-opens=java.base/java.lang=ALL-UNNAMED
-//RUNTIME_OPTIONS -Dpolyglot.engine.WarnInterpreterOnly=false
+//JAVA_OPTIONS -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xmx64m -Xss512k -Xlog:cds=off
+//CDS
 
 // Dependencies are minimal:
 // - picocli - to gave nice command line interface
-// - graalvm polyglot - to run JS rules for journal processing
+// - mozilla rhino - to run JS rules for journal processing
 // - jackson-databind - to parse JSON journal entries
 
 //DEPS info.picocli:picocli:4.6.3
-//DEPS org.graalvm.polyglot:polyglot:25.0.1
-//DEPS org.graalvm.polyglot:js:25.0.1@pom
-//DEPS org.graalvm.js:js-language:25.0.1
+//DEPS org.mozilla:rhino:1.9.2
 //DEPS tools.jackson.core:jackson-databind:3.0.2
 
 import static java.net.NetworkInterface.getByInetAddress;
@@ -65,10 +65,11 @@ import java.util.function.Consumer;
 import java.util.stream.IntStream;
 import java.util.zip.CRC32;
 
-import org.graalvm.polyglot.Context;
-import org.graalvm.polyglot.HostAccess;
-import org.graalvm.polyglot.Source;
-import org.graalvm.polyglot.Value;
+import org.mozilla.javascript.Context;
+import org.mozilla.javascript.Function;
+import org.mozilla.javascript.Scriptable;
+import org.mozilla.javascript.ScriptableObject;
+import org.mozilla.javascript.Undefined;
 
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
@@ -572,7 +573,7 @@ class qulog {
 			}
 		}
 
-		private static String getMessage(final String journalMessage, final Value result) {
+		private static String getMessage(final String journalMessage, final RulesResult result) {
 			return getMember(result, "message")
 				.or(() -> getMember(result, "msg"))
 				.or(() -> getMember(result, "m"))
@@ -589,7 +590,7 @@ class qulog {
 				.orElse(null);
 		}
 
-		private String getApplication(final Map<String, Object> json, final Value result) {
+		private String getApplication(final Map<String, Object> json, final RulesResult result) {
 			return Optional.ofNullable(optApplicationName)
 				.or(() -> getApplicationFromResult(result))
 				.or(() -> getApplicationFromJournalSyslogIdentifier(json))
@@ -597,7 +598,7 @@ class qulog {
 				.orElse("Unknown");
 		}
 
-		private static Optional<String> getApplicationFromResult(final Value result) {
+		private static Optional<String> getApplicationFromResult(final RulesResult result) {
 			return getMember(result, "application")
 				.or(() -> getMember(result, "app"))
 				.or(() -> getMember(result, "a"));
@@ -615,26 +616,26 @@ class qulog {
 				.map(Object::toString);
 		}
 
-		private String getCategory(final Value result) {
+		private String getCategory(final RulesResult result) {
 			return Optional.ofNullable(optCategoryName)
 				.or(() -> getCategoryFromResult(result))
 				.orElse("General Events");
 		}
 
-		private static Optional<String> getCategoryFromResult(final Value result) {
+		private static Optional<String> getCategoryFromResult(final RulesResult result) {
 			return getMember(result, "category")
 				.or(() -> getMember(result, "cat"))
 				.or(() -> getMember(result, "c"));
 		}
 
-		private LogLevel getLogLevel(final Map<String, Object> json, final Value result) {
+		private LogLevel getLogLevel(final Map<String, Object> json, final RulesResult result) {
 			return Optional.ofNullable(optLogLevel)
 				.or(() -> getLogLevelFromResult(result))
 				.or(() -> getLogLevelFromJournalPriority(json))
 				.orElse(LogLevel.INFO);
 		}
 
-		private static Optional<LogLevel> getLogLevelFromResult(final Value result) {
+		private static Optional<LogLevel> getLogLevelFromResult(final RulesResult result) {
 			return getMember(result, "level")
 				.or(() -> getMember(result, "lvl"))
 				.or(() -> getMember(result, "l"))
@@ -656,16 +657,8 @@ class qulog {
 				});
 		}
 
-		private static Optional<String> getMember(final Value value, final String member) {
-			if (value.hasMember(member)) {
-				return Optional
-					.ofNullable(value.getMember(member))
-					.filter(not(Value::isNull))
-					.map(Value::asString)
-					.filter(not(String::isEmpty));
-			} else {
-				return Optional.empty();
-			}
+		private static Optional<String> getMember(final RulesResult result, final String member) {
+			return result.getString(member);
 		}
 
 		/**
@@ -761,7 +754,7 @@ class qulog {
 				.orElse(0L);
 		}
 
-		private String getUserName(final Map<String, Object> json, final Value result) {
+		private String getUserName(final Map<String, Object> json, final RulesResult result) {
 			return Optional.ofNullable(optUserName)
 				.or(() -> getUserNameFromResult(result))
 				.or(() -> getUserNameFromUserId(json))
@@ -769,7 +762,7 @@ class qulog {
 				.orElse("unknown");
 		}
 
-		private static Optional<String> getUserNameFromResult(final Value result) {
+		private static Optional<String> getUserNameFromResult(final RulesResult result) {
 			return getMember(result, "user")
 				.or(() -> getMember(result, "usr"))
 				.or(() -> getMember(result, "u"));
@@ -1744,27 +1737,19 @@ class LogReceiverConnection implements AutoCloseable {
 
 /**
  * Filtering rules from the JS file. The file must define the no-argument 'filter' function, which
- * reads the current journal entry from the '$LOG' variable.
+ * reads the current journal entry from the '$LOG' variable. The rules run in the Mozilla Rhino
+ * engine, in the interpreted mode, which needs less memory than the compiled mode.
+ *
+ * <p>
+ * The rules can only read the journal entry, which is passed as a plain JS object. They cannot use
+ * any Java classes, files, processes or network, because the rules file is a script, which can
+ * come from anywhere, and it runs with the permissions of the qulog service user.
  */
 class Rules implements AutoCloseable {
 
-	private static final String LANG = "js";
-
-	/**
-	 * The rules can only read the journal entry ($LOG), which is a Java map with strings and lists.
-	 * They cannot use any other Java classes or methods, files, processes, threads, environment
-	 * variables or network, because the rules file is a script, which can come from anywhere, and it
-	 * runs with the permissions of the qulog service user.
-	 */
-	private static final HostAccess HOST_ACCESS = HostAccess
-		.newBuilder()
-		.allowMapAccess(true)
-		.allowListAccess(true)
-		.build();
-
 	private final Path file;
 	private long lastModifiedTime;
-	private Context context;
+	private Scriptable scope;
 
 	Rules(final Path file) throws IOException {
 		this.file = file;
@@ -1793,33 +1778,79 @@ class Rules implements AutoCloseable {
 	 * @param log the journal entry
 	 * @return The value returned from the 'filter' function.
 	 */
-	Value filter(final Map<String, Object> log) {
+	RulesResult filter(final Map<String, Object> log) {
+		try (final var context = enterContext()) {
 
-		final var bindings = context.getBindings(LANG);
+			scope.put("$LOG", scope, toJs(context, log));
 
-		bindings.putMember("$LOG", log);
+			final var filter = (Function) scope.get("filter", scope);
+			final var result = filter.call(context, scope, scope, new Object[0]);
 
-		final var filter = bindings.getMember("filter");
-
-		return filter.execute();
+			return new RulesResult(result);
+		}
 	}
 
 	private void load() throws IOException {
 
 		final var modificationTime = getModificationTime();
-		final var source = Source
-			.newBuilder(LANG, file.toFile())
-			.build();
+		final var script = Files.readString(file);
 
-		close();
+		try (final var context = enterContext()) {
 
-		context = Context
-			.newBuilder(LANG)
-			.allowHostAccess(HOST_ACCESS)
-			.build();
-		context.eval(source);
+			final var newScope = context.initSafeStandardObjects();
+
+			context.evaluateString(newScope, script, file.getFileName().toString(), 1, null);
+
+			scope = newScope;
+		}
 
 		lastModifiedTime = modificationTime;
+	}
+
+	/**
+	 * Enter the Rhino context for the current thread. The safe standard objects and the class
+	 * shutter, which allows no Java class, do not let the rules file to use Java.
+	 */
+	private static Context enterContext() {
+
+		final var context = Context.enter();
+
+		context.setInterpretedMode(true);
+		context.setLanguageVersion(Context.VERSION_ECMASCRIPT);
+		context.setClassShutter(className -> false);
+
+		return context;
+	}
+
+	/**
+	 * Convert the journal entry value to a JS value: maps to objects, lists to arrays, and strings,
+	 * numbers and booleans to the same JS values.
+	 */
+	private Object toJs(final Context context, final Object value) {
+
+		if (value instanceof Map<?, ?> map) {
+
+			final var object = context.newObject(scope);
+
+			for (final var entry : map.entrySet()) {
+				object.put(entry.getKey().toString(), object, toJs(context, entry.getValue()));
+			}
+
+			return object;
+		}
+
+		if (value instanceof List<?> list) {
+
+			final var elements = new Object[list.size()];
+
+			for (int i = 0; i < elements.length; i++) {
+				elements[i] = toJs(context, list.get(i));
+			}
+
+			return context.newArray(scope, elements);
+		}
+
+		return value;
 	}
 
 	private long getModificationTime() throws IOException {
@@ -1828,11 +1859,67 @@ class Rules implements AutoCloseable {
 			.toMillis();
 	}
 
+	/**
+	 * Nothing to release, because Rhino keeps no resources between the calls. The rules stay
+	 * {@link AutoCloseable}, so the callers do not depend on the JS engine.
+	 */
 	@Override
 	public void close() {
-		if (context != null) {
-			context.close();
+		// nothing to release
+	}
+}
+
+/**
+ * The value returned from the rules 'filter' function: the JS object, or null when the function
+ * returned null, undefined or not an object, so the journal entry is skipped.
+ *
+ * @param object the returned JS object, can be null
+ */
+record RulesResult(Scriptable object) {
+
+	/**
+	 * @param result the value returned from the 'filter' function
+	 */
+	RulesResult(final Object result) {
+		this(result instanceof Scriptable object ? object : null);
+	}
+
+	/**
+	 * @return True when the journal entry is skipped.
+	 */
+	boolean isNull() {
+		return object == null;
+	}
+
+	/**
+	 * @param name the property name
+	 * @return True when the returned object has the property.
+	 */
+	boolean hasMember(final String name) {
+		return object != null && ScriptableObject.hasProperty(object, name);
+	}
+
+	/**
+	 * Get the property as a string. Null, undefined and empty values are treated as missing.
+	 *
+	 * @param name the property name
+	 * @return The property value, or empty when it is missing.
+	 */
+	Optional<String> getString(final String name) {
+
+		if (!hasMember(name)) {
+			return Optional.empty();
 		}
+
+		final var value = ScriptableObject.getProperty(object, name);
+
+		if (value == null || value instanceof Undefined) {
+			return Optional.empty();
+		}
+
+		return Optional
+			.of(Context.toString(value))
+			.filter(not(String::isEmpty));
 	}
 }
 
