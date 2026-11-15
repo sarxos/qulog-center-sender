@@ -20,7 +20,15 @@ else
   JOURNAL_START=(--lines 0)
 fi
 
-JBANG="$SDKMAN_DIR/candidates/jbang/current/bin/jbang"
-QULOG="/usr/local/bin/qulog.java"
+# Run jar exported by jbang export command.
+# The JVM options are the same as in the //JAVA_OPTIONS line in qulog.java. The CDS archive is
+# created on the first run and updated when the jar changes, the same as //CDS does with JBang.
 
-journalctl -o json -f "${JOURNAL_START[@]}" | "$JBANG" "$QULOG" journal --cursor-file "$CURSOR_FILE"
+JAVA="$SDKMAN_DIR/candidates/java/current/bin/java"
+JAR="/opt/qulog/qulog.jar"
+CDS_ARCHIVE="/var/lib/qulog/qulog.jsa"
+
+read -ra JAVA_OPTIONS <<< "$(sed -n 's|^//JAVA_OPTIONS ||p' /opt/qulog/qulog.java)"
+JAVA_OPTIONS+=(-XX:SharedArchiveFile="$CDS_ARCHIVE" -XX:+AutoCreateSharedArchive)
+
+journalctl -o json -f "${JOURNAL_START[@]}" | "$JAVA" "${JAVA_OPTIONS[@]}" -jar "$JAR" journal --cursor-file "$CURSOR_FILE"

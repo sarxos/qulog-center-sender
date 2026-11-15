@@ -59,6 +59,13 @@ copy_binaries() {
   sudo chmod +x /opt/qulog/qulog-start.sh
 }
 
+# export qulog.java with its dependencies to /opt/qulog/qulog.jar and /opt/qulog/lib, so the
+# service starts it with java, without the JBang launcher (see qulog-start.sh)
+
+export_jar() {
+  sudo -u qulog bash -c "$SDK_INIT && cd /opt/qulog && jbang export portable --force -O qulog.jar qulog.java"
+}
+
 # create symlink in /usr/local/bin
 
 create_symlink() {
@@ -98,6 +105,7 @@ echo "Installing SDKMAN"      && install_sdkman
 echo "Installing OpenJDK 25"  && install_java
 echo "Installing JBang"       && install_jbang
 echo "Copying binaries"       && copy_binaries
+echo "Exporting qulog.jar"    && export_jar
 echo "Creating symlink"       && create_symlink
 echo "Creating configuration" && create_config
 echo "Setting up systemd"     && setup_systemd

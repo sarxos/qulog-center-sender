@@ -102,6 +102,8 @@ check "User qulog is in the systemd-journal group" bash -c "id -nG qulog | grep 
 check "/opt/qulog/qulog.java is executable" test -x /opt/qulog/qulog.java
 check "/opt/qulog/qulog-start.sh is executable" test -x /opt/qulog/qulog-start.sh
 check "/opt/qulog/qulog.java is owned by qulog" test "$(stat -c %U /opt/qulog/qulog.java 2> /dev/null)" = qulog
+check "/opt/qulog/qulog.jar exists" test -f /opt/qulog/qulog.jar
+check "/opt/qulog/lib contains the dependencies" bash -c "ls /opt/qulog/lib/picocli-*.jar /opt/qulog/lib/rhino-*.jar"
 check "/usr/local/bin/qulog is a symlink" test -L /usr/local/bin/qulog
 check "/usr/local/bin/qulog.java is a symlink" test -L /usr/local/bin/qulog.java
 check "/usr/local/bin/qulog-start.sh is a symlink" test -L /usr/local/bin/qulog-start.sh
@@ -151,6 +153,8 @@ done
 check "qulog service is active" systemctl is-active qulog
 check "qulog service sends journal entries" test $started -eq 0
 check "Journal cursor is saved in /run/qulog" test -s /run/qulog/journal.cursor
+check "qulog service runs qulog.jar with java" pgrep -u qulog -f -- "-jar /opt/qulog/qulog.jar journal"
+check "qulog service runs without the JBang launcher" bash -c "! pgrep -u qulog -f dev.jbang"
 
 # Run it when the service already works, so JBang does not build qulog.java in the service and
 # here at the same time, with the same JBang cache. Print the errors when it fails.
@@ -174,6 +178,7 @@ wait_for_frame "before stop B" 10
 systemctl stop qulog
 
 check "Journal cursor stays in /run/qulog after the stop" test -s /run/qulog/journal.cursor
+check "CDS archive is created when the service stops" test -s /var/lib/qulog/qulog.jsa
 
 log "during downtime C"
 systemctl start qulog

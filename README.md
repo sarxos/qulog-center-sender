@@ -69,6 +69,11 @@ To install the service, run:
 systemd/install.sh
 ```
 
+The installer exports `qulog.java` with its dependencies to `/opt/qulog/qulog.jar` (with
+`jbang export portable`), and the service starts this jar with `java`, without the JBang
+launcher. This makes the start faster and needs less memory. After you change `qulog.java`,
+run the installer again.
+
 Configure journal options in `/etc/qulog/qulog.cfg`. The configuration names are
 exactly the same as the command line options (long variants, without `--` prefix)
 of `qulog.java journal` command.
