@@ -112,13 +112,6 @@ check "/etc/systemd/system/qulog.service exists" test -f /etc/systemd/system/qul
 check "qulog service is enabled" systemctl is-enabled qulog
 check "/run/qulog directory is owned by qulog" test "$(stat -c %U /run/qulog 2> /dev/null)" = qulog
 
-# This also downloads the qulog.java dependencies, so it can take some time.
-
-echo "--- Running qulog --version as qulog user"
-
-version=$(as_qulog "qulog --version" 2> /tmp/qulog-version.log)
-check "qulog --version prints the version ($version)" grep -Eq "^qulog [0-9]+\.[0-9]+" <<< "$version"
-
 echo "--- Running qulog service"
 
 # The default configuration has no Log Receiver address, so the service cannot run yet. Configure
@@ -158,6 +151,18 @@ done
 check "qulog service is active" systemctl is-active qulog
 check "qulog service sends journal entries" test $started -eq 0
 check "Journal cursor is saved in /run/qulog" test -s /run/qulog/journal.cursor
+
+# Run it when the service already works, so JBang does not build qulog.java in the service and
+# here at the same time, with the same JBang cache. Print the errors when it fails.
+
+echo "--- Running qulog --version as qulog user"
+
+version=$(as_qulog "qulog --version" 2> /tmp/qulog-version.log)
+check "qulog --version prints the version ($version)" grep -Eq "^qulog [0-9]+\.[0-9]+" <<< "$version"
+
+if [[ -z "$version" ]]; then
+  tail -20 /tmp/qulog-version.log
+fi
 
 echo "--- Restarting qulog service"
 
