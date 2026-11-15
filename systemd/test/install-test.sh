@@ -184,10 +184,8 @@ echo "--- Second installation"
 
 # The second run must not overwrite the existing configuration.
 
-# The service was started a few times in a short time above, so systemd would refuse the next
-# start (StartLimitBurst in qulog.service). Reset this limit, as the installer is not tested here.
-
-systemctl reset-failed qulog
+# The service was started a few times in a short time above, so systemd refuses the next start
+# (StartLimitBurst in qulog.service), unless install.sh resets this limit.
 
 marker="# install test marker"
 echo "$marker" >> /etc/qulog/qulog.cfg

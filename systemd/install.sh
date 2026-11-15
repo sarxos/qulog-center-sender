@@ -85,6 +85,9 @@ setup_systemd() {
   sudo cp -f systemd/qulog.service /etc/systemd/system/
   sudo systemctl daemon-reload
   sudo systemctl enable qulog.service
+  # reset the start limit (StartLimitBurst in qulog.service), so the restart is not refused when
+  # the service failed or was restarted a few times in a short time before
+  sudo systemctl reset-failed qulog.service
   sudo systemctl restart qulog.service
 }
 
