@@ -61,6 +61,7 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.StringJoiner;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.stream.IntStream;
 import java.util.zip.CRC32;
 
@@ -402,26 +403,62 @@ class qulog {
 				while ((line = stdin.readLine()) != null) {
 
 					final var json = parse(line);
+					final var entry = toLogEntry(rules, json);
 
-					try {
-						process(rules, connection, json);
-					} catch (Exception e) {
-						parent.error(this, "Failed to process journal entry", e);
+					if (entry != null) {
+						deliver(connection, entry);
 					}
 
 					updateCursor(cursor, json);
 				}
 			} catch (IOException e) {
 				throw new RuntimeException(e);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt(); // stopped while waiting for the Log Receiver
 			}
 		}
 
-		private void process(final Rules rules, final LogReceiverConnection connection, final Map<String, Object> json) throws IOException {
+		/**
+		 * Create the log entry from the journal entry. An error in one journal entry (e.g. in the
+		 * rules) must not stop the journal command, so it is printed and the entry is skipped.
+		 *
+		 * @param rules the filtering rules
+		 * @param json the journal entry, null when it was not valid JSON
+		 * @return The log entry, or null when the journal entry is skipped.
+		 */
+		private LogEntry toLogEntry(final Rules rules, final Map<String, Object> json) {
+			try {
+				return createLogEntry(rules, json);
+			} catch (Exception e) {
+				parent.error(this, "Failed to process journal entry", e);
+				return null;
+			}
+		}
+
+		/**
+		 * Send the log entry and wait until it is delivered, also when the Log Receiver is not
+		 * available for a long time. The next journal entries are not read while waiting, so they
+		 * are not lost, and the cursor is not moved after the entry which is not delivered yet.
+		 */
+		private void deliver(final LogReceiverConnection connection, final LogEntry entry) throws InterruptedException {
+
+			parent.log(this, "Sending syslog payload: " + entry.toLogString());
+
+			final var failures = connection.sendUntilDelivered(entry, e -> {
+				parent.error(this, "Log Receiver is not available, waiting until it is back", e);
+			});
+
+			if (failures > 0) {
+				parent.warn(this, "Log Receiver is available again, log entry delivered after " + failures + " failed attempts");
+			}
+		}
+
+		private LogEntry createLogEntry(final Rules rules, final Map<String, Object> json) throws IOException {
 
 			final var message = getJournalLogMessage(json);
 
 			if (message == null) {
-				return;
+				return null;
 			}
 
 			if (rules.reloadIfModified()) {
@@ -431,7 +468,7 @@ class qulog {
 			final var result = rules.filter(json);
 
 			if (result.isNull()) {
-				return; // no action
+				return null; // no action
 			}
 
 			final var resultApplication = getApplication(json, result);
@@ -450,15 +487,13 @@ class qulog {
 			final var messageId = UUID.randomUUID();
 
 			final var sd = new LogStructuredData(source, application, category, userName, messageId);
-			final var entry = new LogEntry(logLevel, datetime, source, application, sd, resultMessage, messageId);
-
-			parent.send(entry, connection);
+			return new LogEntry(logLevel, datetime, source, application, sd, resultMessage, messageId);
 		}
 
 		/**
 		 * Remember the cursor of the processed journal entry, when the cursor file is configured.
 		 * The entry is processed also when it failed or did not match the rules, so the cursor is
-		 * updated in these cases too.
+		 * updated in these cases too. The entry which was sent is always delivered before this call.
 		 *
 		 * @param cursor the journal cursor, null when the cursor file is not configured
 		 * @param json the processed journal entry, null when it was not valid JSON
@@ -950,6 +985,19 @@ class qulog {
 		final var clazz = caller.getClass().getSimpleName();
 
 		System.out.println(date + " [" + clazz + "] " + message);
+	}
+
+	/**
+	 * Print the warning to the command line error stream.
+	 */
+	void warn(final Object caller, final String message) {
+
+		final var date = VERBOSE_DATE_FORMAT.format(LocalDateTime.now());
+		final var clazz = caller.getClass().getSimpleName();
+		final var err = spec.commandLine().getErr();
+
+		err.println(date + " [" + clazz + "] " + message);
+		err.flush();
 	}
 
 	/**
@@ -1453,6 +1501,12 @@ class LogReceiverConnection implements AutoCloseable {
 	 */
 	private static final int MAX_DELIVERY_ATTEMPTS = 2;
 
+	/**
+	 * Delays between the attempts in {@link #sendUntilDelivered(LogEntry, Consumer)}.
+	 */
+	static final Duration FIRST_RETRY_DELAY = Duration.ofSeconds(1);
+	static final Duration MAX_RETRY_DELAY = Duration.ofSeconds(60);
+
 	private final InetSocketAddress address;
 	private final Duration idleTimeout;
 
@@ -1493,6 +1547,43 @@ class LogReceiverConnection implements AutoCloseable {
 		} while (attempt < MAX_DELIVERY_ATTEMPTS);
 
 		throw failure;
+	}
+
+	/**
+	 * Send the log entry and wait until it is delivered. When the Log Receiver is not available
+	 * (e.g. the NAS is restarted), try again after a delay, which is doubled after each failure, up
+	 * to {@link #MAX_RETRY_DELAY}. The caller is blocked while waiting, so it does not read the next
+	 * journal entries, and they wait in the journal instead of the memory. The first error is passed
+	 * to the given callback, so the caller can report that the Log Receiver is not available.
+	 *
+	 * @param entry the log entry
+	 * @param onFirstFailure the callback for the first error
+	 * @return The number of failed attempts before the entry was delivered.
+	 * @throws InterruptedException when the thread is interrupted while waiting for the next attempt
+	 */
+	int sendUntilDelivered(final LogEntry entry, final Consumer<IOException> onFirstFailure) throws InterruptedException {
+
+		var failures = 0;
+		var delay = FIRST_RETRY_DELAY;
+
+		while (true) {
+			try {
+				send(entry);
+				return failures;
+			} catch (IOException e) {
+				if (failures == 0) {
+					onFirstFailure.accept(e);
+				}
+				failures++;
+			}
+
+			Thread.sleep(delay);
+
+			delay = delay.multipliedBy(2);
+			if (delay.compareTo(MAX_RETRY_DELAY) > 0) {
+				delay = MAX_RETRY_DELAY;
+			}
+		}
 	}
 
 	/**

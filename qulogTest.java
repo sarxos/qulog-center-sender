@@ -8,6 +8,7 @@
 //DEPS org.assertj:assertj-core:3.27.3
 //FILES META-INF/services/org.junit.platform.launcher.TestExecutionListener=test-resources/META-INF/services/org.junit.platform.launcher.TestExecutionListener
 
+import static java.net.InetAddress.getLoopbackAddress;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.time.temporal.ChronoUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -17,7 +18,6 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -38,6 +38,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -134,7 +135,18 @@ public class qulogTest {
 		 * @param closeAfterFrame close each connection after the first received frame
 		 */
 		LogReceiver(final boolean closeAfterFrame) throws IOException {
-			this.server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+			this(0, closeAfterFrame);
+		}
+
+		/**
+		 * Create a Log Receiver on the given port, e.g. to start it later on the port which the
+		 * tested code already uses.
+		 *
+		 * @param port the local TCP port, 0 for any free port
+		 * @param closeAfterFrame close each connection after the first received frame
+		 */
+		LogReceiver(final int port, final boolean closeAfterFrame) throws IOException {
+			this.server = new ServerSocket(port, 50, getLoopbackAddress());
 			this.server.setSoTimeout(ACCEPT_TIMEOUT_MS);
 			this.closeAfterFrame = closeAfterFrame;
 			this.thread = new Thread(this::receive, "log-receiver");
@@ -145,8 +157,19 @@ public class qulogTest {
 			return server.getLocalPort();
 		}
 
+		/**
+		 * Find a local TCP port which is free now, so the Log Receiver can be started on it later.
+		 *
+		 * @return The free local TCP port.
+		 */
+		static int freePort() throws IOException {
+			try (final var socket = new ServerSocket(0, 1, getLoopbackAddress())) {
+				return socket.getLocalPort();
+			}
+		}
+
 		InetSocketAddress address() {
-			return new InetSocketAddress(InetAddress.getLoopbackAddress(), port());
+			return new InetSocketAddress(getLoopbackAddress(), port());
 		}
 
 		List<String> frames() {
@@ -1027,6 +1050,69 @@ public class qulogTest {
 				.hasSize(3);
 			assertThat(receiver.connectionsWithFrames())
 				.isEqualTo(1);
+		}
+
+		@Test
+		@Timeout(30)
+		void test_entryIsDeliveredWhenLogReceiverIsBack() throws Exception {
+
+			final var port = LogReceiver.freePort();
+			final var address = new InetSocketAddress(getLoopbackAddress(), port);
+			final var receiver = new AtomicReference<LogReceiver>();
+			final var firstFailures = new AtomicInteger();
+
+			// The Log Receiver is not available at the first attempts, and starts after a while.
+
+			final var starter = new Thread(() -> {
+				try {
+					Thread.sleep(1500);
+					receiver.set(new LogReceiver(port, false));
+				} catch (Exception e) {
+					throw new RuntimeException(e);
+				}
+			});
+			starter.start();
+
+			final int failures;
+
+			try (final var connection = new LogReceiverConnection(address)) {
+				failures = connection.sendUntilDelivered(newLogEntry("delivered later"), e -> firstFailures.incrementAndGet());
+			}
+
+			starter.join();
+			receiver.get().close();
+
+			final var frames = receiver.get().frames();
+
+			assertThat(failures)
+				.isPositive();
+			assertThat(firstFailures.get())
+				.isEqualTo(1);
+			assertThat(frames)
+				.hasSize(1);
+			assertThat(frames.get(0))
+				.endsWith("] delivered later\n");
+		}
+
+		@Test
+		void test_entryIsDeliveredAtOnceWhenLogReceiverIsAvailable() throws Exception {
+
+			final var receiver = new LogReceiver();
+			final var firstFailures = new AtomicInteger();
+			final int failures;
+
+			try (final var connection = new LogReceiverConnection(receiver.address())) {
+				failures = connection.sendUntilDelivered(newLogEntry("delivered"), e -> firstFailures.incrementAndGet());
+			}
+
+			receiver.close();
+
+			assertThat(failures)
+				.isZero();
+			assertThat(firstFailures.get())
+				.isZero();
+			assertThat(receiver.frames())
+				.hasSize(1);
 		}
 	}
 

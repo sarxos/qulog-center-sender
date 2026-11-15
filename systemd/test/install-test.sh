@@ -44,6 +44,11 @@ start_log_receiver() {
   nohup bash -c "nc -lk 127.0.0.1 15141 | sed -u 's/.*\\] //' >> $FRAMES_FILE" > /dev/null 2>&1 &
 }
 
+# Stop the fake QuLog Center Log Receiver, the same as when the NAS is not available.
+stop_log_receiver() {
+  pkill -f "nc -lk 127.0.0.1 15141"
+}
+
 # Usage: wait_for_frame "message" seconds
 # Wait until the fake Log Receiver gets the frame with the message, at most the given seconds.
 wait_for_frame() {
@@ -177,6 +182,27 @@ log "after restart E"
 wait_for_frame "after restart E" 60
 
 for message in "before stop A" "before stop B" "during downtime C" "after start D" "after restart E"; do
+  check "Entry \"$message\" is received once" test "$(count_frames "$message")" -eq 1
+done
+
+echo "--- Log Receiver not available"
+
+# Entries written while the Log Receiver is not available must wait in the journal and be received
+# once, when it is available again.
+
+stop_log_receiver
+sleep 1
+
+log "receiver down F"
+log "receiver down G"
+sleep 5
+
+check "qulog service is active while the Log Receiver is not available" systemctl is-active qulog
+
+start_log_receiver
+wait_for_frame "receiver down G" 90
+
+for message in "receiver down F" "receiver down G"; do
   check "Entry \"$message\" is received once" test "$(count_frames "$message")" -eq 1
 done
 
