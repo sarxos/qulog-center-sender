@@ -939,6 +939,57 @@ public class qulogTest {
 				.endsWith("] third\n");
 		}
 
+		/**
+		 * Send one journal entry with the journal command and the given extra options.
+		 *
+		 * @return The result of the journal command.
+		 */
+		Result sendOneEntry(final String... options) throws Exception {
+
+			final var rulesFile = tempDir.resolve("rules.js");
+			Files.writeString(rulesFile, "function filter() { return { application: 'App' }; }");
+
+			final var receiver = new LogReceiver();
+			final var args = new ArrayList<String>(List.of(
+				"journal",
+				"-s", "Test",
+				"-h", "127.0.0.1",
+				"-p", Integer.toString(receiver.port()),
+				"--mac", "AA:BB:CC:DD:EE:FF",
+				"-r", rulesFile.toString()));
+
+			args.addAll(List.of(options));
+
+			final var stdin = """
+				{"MESSAGE":"hello"}
+				""";
+
+			final var result = executeWithStdin(stdin, args.toArray(String[]::new));
+
+			receiver.close();
+
+			return result;
+		}
+
+		@Test
+		void test_payloadIsLoggedInVerboseMode() throws Exception {
+
+			final var result = sendOneEntry("-v");
+
+			assertThat(result.out())
+				.contains("Sending syslog payload: <14>1 ")
+				.contains("] hello");
+		}
+
+		@Test
+		void test_payloadIsNotLoggedWithoutVerboseMode() throws Exception {
+
+			final var result = sendOneEntry();
+
+			assertThat(result.out())
+				.doesNotContain("Sending syslog payload");
+		}
+
 		@Test
 		void test_allEntriesAreSentInOneConnection() throws Exception {
 

@@ -62,6 +62,7 @@ import java.util.Properties;
 import java.util.StringJoiner;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.IntStream;
 import java.util.zip.CRC32;
 
@@ -497,7 +498,7 @@ class qulog {
 		 */
 		private void deliver(final LogReceiverConnection connection, final LogEntry entry) throws InterruptedException {
 
-			parent.log(this, "Sending syslog payload: " + entry.toLogString());
+			parent.log(this, () -> "Sending syslog payload: " + entry.toLogString());
 
 			final var failures = connection.sendUntilDelivered(entry, e -> {
 				parent.error(this, "Log Receiver is not available, waiting until it is back", e);
@@ -857,7 +858,7 @@ class qulog {
 				throw new RuntimeException(e);
 			}
 
-			parent.log(this, "Sending log entry: " + entry);
+			parent.log(this, () -> "Sending log entry: " + entry.toLogString());
 			parent.log(this, "From: " + source.name() + " " + source.hostname() + "/" + source.ip() + " (" + source.mac() + ")");
 			parent.log(this, "To: " + parent.quLogSocketAddress);
 		}
@@ -915,7 +916,7 @@ class qulog {
 	}
 
 	void send(final LogEntry entry, final LogReceiverConnection connection) throws IOException {
-		log(this, "Sending syslog payload: " + entry.toLogString());
+		log(this, () -> "Sending syslog payload: " + entry.toLogString());
 		connection.send(entry);
 	}
 
@@ -1024,6 +1025,17 @@ class qulog {
 	}
 
 	void log(final Object caller, final String message) {
+		log(caller, () -> message);
+	}
+
+	/**
+	 * Print the message in the verbose mode. The message is created only in the verbose mode, so
+	 * an expensive message (e.g. the whole syslog frame) costs nothing when it is not printed.
+	 *
+	 * @param caller the object which prints the message
+	 * @param message the supplier of the message
+	 */
+	void log(final Object caller, final Supplier<String> message) {
 
 		if (!optVerbose) {
 			return;
@@ -1031,8 +1043,10 @@ class qulog {
 
 		final var date = VERBOSE_DATE_FORMAT.format(LocalDateTime.now());
 		final var clazz = caller.getClass().getSimpleName();
+		final var out = spec.commandLine().getOut();
 
-		System.out.println(date + " [" + clazz + "] " + message);
+		out.println(date + " [" + clazz + "] " + message.get());
+		out.flush();
 	}
 
 	/**
