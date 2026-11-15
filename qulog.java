@@ -418,7 +418,7 @@ class qulog {
 
 		private void process(final Rules rules, final LogReceiverConnection connection, final Map<String, Object> json) throws IOException {
 
-			final var message = getJornalLogMessage(json);
+			final var message = getJournalLogMessage(json);
 
 			if (message == null) {
 				return;
@@ -491,7 +491,7 @@ class qulog {
 				.orElse(journalMessage);
 		}
 
-		private static String getJornalLogMessage(final Map<String, Object> json) {
+		private static String getJournalLogMessage(final Map<String, Object> json) {
 			return Optional.ofNullable(json)
 				.map(map -> map.get("MESSAGE"))
 				.map(Object::toString)
