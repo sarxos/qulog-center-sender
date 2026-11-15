@@ -1761,21 +1761,45 @@ class LogReceiverConnection implements AutoCloseable {
  */
 class Rules implements AutoCloseable {
 
+	/**
+	 * How often the rules file is checked for changes. The check reads the file attributes, so it is
+	 * not done for each journal entry.
+	 */
+	static final Duration DEFAULT_CHECK_INTERVAL = Duration.ofSeconds(5);
+
 	private final Path file;
+	private final Duration checkInterval;
 	private long lastModifiedTime;
+	private Instant lastCheckTime;
 	private Scriptable scope;
 
 	Rules(final Path file) throws IOException {
+		this(file, DEFAULT_CHECK_INTERVAL);
+	}
+
+	Rules(final Path file, final Duration checkInterval) throws IOException {
 		this.file = file;
+		this.checkInterval = checkInterval;
 		load();
 	}
 
 	/**
-	 * Load the rules file again when it was modified since the last load.
+	 * Load the rules file again when it was modified since the last load. The file is checked at
+	 * most once per check interval, so the changes are applied after a few seconds.
 	 *
 	 * @return True when the rules file was loaded again.
 	 */
 	boolean reloadIfModified() throws IOException {
+
+		final var isCheckTime = Duration
+			.between(lastCheckTime, Instant.now())
+			.compareTo(checkInterval) >= 0;
+
+		if (!isCheckTime) {
+			return false;
+		}
+
+		lastCheckTime = Instant.now();
 
 		if (getModificationTime() == lastModifiedTime) {
 			return false;
@@ -1819,6 +1843,7 @@ class Rules implements AutoCloseable {
 		}
 
 		lastModifiedTime = modificationTime;
+		lastCheckTime = Instant.now();
 	}
 
 	/**

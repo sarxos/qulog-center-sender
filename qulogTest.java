@@ -25,6 +25,7 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -736,6 +737,75 @@ public class qulogTest {
 
 				assertThat(thrown)
 					.isInstanceOf(RhinoException.class);
+			}
+		}
+	}
+
+	@Nested
+	class RulesReload {
+
+		static final String RULES_A = "function filter() { return { m: 'a' }; }";
+		static final String RULES_B = "function filter() { return { m: 'b' }; }";
+
+		@TempDir
+		Path tempDir;
+
+		/**
+		 * Write the rules file with the modification time one minute later than before, so the
+		 * change is visible also on file systems with low time resolution.
+		 */
+		void rewrite(final Path file, final String rules) throws IOException {
+
+			final var modified = Files.getLastModifiedTime(file).toInstant().plusSeconds(60);
+
+			Files.writeString(file, rules);
+			Files.setLastModifiedTime(file, FileTime.from(modified));
+		}
+
+		@Test
+		void test_rulesAreReloadedAfterCheckInterval() throws Exception {
+
+			final var file = tempDir.resolve("rules.js");
+			final var json = json("MESSAGE", "hello");
+
+			Files.writeString(file, RULES_A);
+
+			try (final var rules = new Rules(file, Duration.ofMillis(100))) {
+
+				rewrite(file, RULES_B);
+				Thread.sleep(200);
+
+				final var reloaded = rules.reloadIfModified();
+				final var result = rules.filter(json);
+				final var message = result.getString("m").orElseThrow();
+
+				assertThat(reloaded)
+					.isTrue();
+				assertThat(message)
+					.isEqualTo("b");
+			}
+		}
+
+		@Test
+		void test_rulesAreNotCheckedBeforeCheckInterval() throws Exception {
+
+			final var file = tempDir.resolve("rules.js");
+			final var json = json("MESSAGE", "hello");
+
+			Files.writeString(file, RULES_A);
+
+			try (final var rules = new Rules(file, Duration.ofHours(1))) {
+
+				rewrite(file, RULES_B);
+
+				final var reloaded = rules.reloadIfModified();
+				final var result = rules.filter(json);
+				final var message = result.getString("m").orElseThrow();
+
+				assertThat(reloaded)
+					.isFalse();
+				assertThat(message)
+					.isEqualTo("a");
 			}
 		}
 	}

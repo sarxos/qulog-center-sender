@@ -183,6 +183,10 @@ If functions returns:
 * `object` - the log event is sent to QuLog Center, or else if
 * `null` - the log event is discarded.
 
+You do not need to restart the service after you change the rules file. The `qulog journal`
+subcommand checks the rules file for changes every few seconds (5 seconds) and loads the new
+rules automatically, so the change is applied a few seconds after you save the file.
+
 A very simple example:
 
 ```javascript
