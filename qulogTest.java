@@ -484,6 +484,81 @@ public class qulogTest {
 			assertThat(result.err())
 				.contains("Initialization failed");
 		}
+
+		@Test
+		@Timeout(30)
+		void test_journalWaitsForLogReceiverOnStart() throws Exception {
+
+			final var port = LogReceiver.freePort();
+			final var receiver = new AtomicReference<LogReceiver>();
+
+			// The Log Receiver is not available when the journal command starts, and starts later.
+
+			final var starter = new Thread(() -> {
+				try {
+					Thread.sleep(1500);
+					receiver.set(new LogReceiver(port, false));
+				} catch (Exception e) {
+					throw new RuntimeException(e);
+				}
+			});
+			starter.start();
+
+			final var rulesFile = Files.createTempFile("rules", ".js");
+			Files.writeString(rulesFile, "function filter() { return {}; }");
+
+			final var stdin = """
+				{"MESSAGE":"sent after start"}
+				""";
+
+			final var result = executeWithStdin(stdin,
+				"journal",
+				"-s", "Test",
+				"-h", "127.0.0.1",
+				"-p", Integer.toString(port),
+				"--mac", "AA:BB:CC:DD:EE:FF",
+				"-r", rulesFile.toString());
+
+			starter.join();
+			receiver.get().close();
+			Files.delete(rulesFile);
+
+			final var frames = receiver.get().frames();
+
+			assertThat(result.exitCode())
+				.isZero();
+			assertThat(result.err())
+				.contains("Log Receiver is not available, waiting until it is back")
+				.contains("Log Receiver is available again");
+			assertThat(frames)
+				.hasSize(1);
+			assertThat(frames.get(0))
+				.endsWith("] sent after start\n");
+		}
+
+		@Test
+		@Timeout(15)
+		void test_journalDoesNotWaitWhenMacAddressCannotBeDetected() throws Exception {
+
+			final var receiver = new LogReceiver();
+			final var rulesFile = Files.createTempFile("rules", ".js");
+			Files.writeString(rulesFile, "function filter() { return {}; }");
+
+			final var result = executeWithStdin("",
+				"journal",
+				"-s", "Test",
+				"-h", "127.0.0.1",
+				"-p", Integer.toString(receiver.port()),
+				"-r", rulesFile.toString());
+
+			receiver.close();
+			Files.delete(rulesFile);
+
+			assertThat(result.exitCode())
+				.isNotZero();
+			assertThat(result.err())
+				.contains("Cannot detect MAC address");
+		}
 	}
 
 	@Nested

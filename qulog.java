@@ -271,19 +271,72 @@ class qulog {
 			throw new ParameterException(args.commandSpec().commandLine(), "Missing required subcommand");
 		}
 
+		// The journal command runs as a service, so it waits until the Log Receiver is available
+		// (e.g. when the NAS starts later than the service). Other commands are run by the user,
+		// so they fail at once.
+
+		final var subcommand = args
+			.subcommand()
+			.commandSpec()
+			.userObject();
+
+		final var shouldWaitForLogReceiver = subcommand instanceof journal;
+
 		try {
-			init();
+			init(shouldWaitForLogReceiver);
 		} catch (IOException e) {
 			error(this, "Initialization failed", e);
+			return -1;
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
 			return -1;
 		}
 
 		return LAST_CMD.execute(args);
 	}
 
-	private void init() throws IOException {
-		this.quLogSocketAddress = getQuLogRemoteAddress(optHost, optPort);
-		this.source = getLocalAddressesFor(optSourceName, quLogSocketAddress);
+	/**
+	 * Find the Log Receiver address and the local addresses of this device, which need a connection
+	 * to the Log Receiver. When the Log Receiver is not available, either fail at once, or try
+	 * again after a delay, which is doubled after each failure, up to 60 seconds. The address is
+	 * resolved again in each attempt, because also the DNS can be not available yet. The error is
+	 * thrown also when the local MAC address cannot be detected, because waiting does not help in
+	 * this case.
+	 *
+	 * @param shouldWaitForLogReceiver wait until the Log Receiver is available
+	 * @throws IOException when the initialization failed
+	 * @throws InterruptedException when the thread is interrupted while waiting
+	 */
+	private void init(final boolean shouldWaitForLogReceiver) throws IOException, InterruptedException {
+
+		var failures = 0;
+		var delay = LogReceiverConnection.FIRST_RETRY_DELAY;
+
+		while (true) {
+			try {
+				quLogSocketAddress = getQuLogRemoteAddress(optHost, optPort);
+				source = getLocalAddressesFor(optSourceName, quLogSocketAddress);
+				break;
+			} catch (MacAddressDetectionException e) {
+				throw e; // the MAC address does not appear later, so do not wait
+			} catch (IOException e) {
+				if (!shouldWaitForLogReceiver) {
+					throw e;
+				}
+				if (failures == 0) {
+					error(this, "Log Receiver is not available, waiting until it is back", e);
+				}
+				failures++;
+			}
+
+			Thread.sleep(delay);
+
+			delay = LogReceiverConnection.nextRetryDelay(delay);
+		}
+
+		if (failures > 0) {
+			warn(this, "Log Receiver is available again after " + failures + " failed attempts");
+		}
 	}
 
 	@Command(
@@ -493,7 +546,8 @@ class qulog {
 		/**
 		 * Remember the cursor of the processed journal entry, when the cursor file is configured.
 		 * The entry is processed also when it failed or did not match the rules, so the cursor is
-		 * updated in these cases too. The entry which was sent is always delivered before this call.
+		 * updated in these cases too. The entry which was sent is always delivered before this
+		 * call.
 		 *
 		 * @param cursor the journal cursor, null when the cursor file is not configured
 		 * @param json the processed journal entry, null when it was not valid JSON
@@ -1552,14 +1606,15 @@ class LogReceiverConnection implements AutoCloseable {
 	/**
 	 * Send the log entry and wait until it is delivered. When the Log Receiver is not available
 	 * (e.g. the NAS is restarted), try again after a delay, which is doubled after each failure, up
-	 * to {@link #MAX_RETRY_DELAY}. The caller is blocked while waiting, so it does not read the next
-	 * journal entries, and they wait in the journal instead of the memory. The first error is passed
-	 * to the given callback, so the caller can report that the Log Receiver is not available.
+	 * to {@link #MAX_RETRY_DELAY}. The caller is blocked while waiting, so it does not read the
+	 * next journal entries, and they wait in the journal instead of the memory. The first error is
+	 * passed to the given callback, so the caller can report that the Log Receiver is not
+	 * available.
 	 *
 	 * @param entry the log entry
 	 * @param onFirstFailure the callback for the first error
 	 * @return The number of failed attempts before the entry was delivered.
-	 * @throws InterruptedException when the thread is interrupted while waiting for the next attempt
+	 * @throws InterruptedException when the thread is interrupted
 	 */
 	int sendUntilDelivered(final LogEntry entry, final Consumer<IOException> onFirstFailure) throws InterruptedException {
 
@@ -1579,11 +1634,19 @@ class LogReceiverConnection implements AutoCloseable {
 
 			Thread.sleep(delay);
 
-			delay = delay.multipliedBy(2);
-			if (delay.compareTo(MAX_RETRY_DELAY) > 0) {
-				delay = MAX_RETRY_DELAY;
-			}
+			delay = nextRetryDelay(delay);
 		}
+	}
+
+	/**
+	 * @param delay the current delay between the attempts
+	 * @return The doubled delay, at most {@link #MAX_RETRY_DELAY}.
+	 */
+	static Duration nextRetryDelay(final Duration delay) {
+
+		final var doubled = delay.multipliedBy(2);
+
+		return doubled.compareTo(MAX_RETRY_DELAY) > 0 ? MAX_RETRY_DELAY : doubled;
 	}
 
 	/**
@@ -1656,7 +1719,7 @@ class LogReceiverConnection implements AutoCloseable {
 	private boolean isClosedByReceiver() {
 
 		if (channel == null) {
-			return false; // not connected, so there is nothing to reconnect
+			return false; // not connected
 		}
 
 		try {

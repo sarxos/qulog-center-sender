@@ -206,6 +206,27 @@ for message in "receiver down F" "receiver down G"; do
   check "Entry \"$message\" is received once" test "$(count_frames "$message")" -eq 1
 done
 
+echo "--- Log Receiver not available on service start"
+
+# The service must wait on start until the Log Receiver is available, instead of failing.
+
+# The service was started a few times in a short time above, so reset the start limit
+# (StartLimitBurst in qulog.service), to test only the start without the Log Receiver.
+
+stop_log_receiver
+systemctl reset-failed qulog
+systemctl restart qulog || journalctl -u qulog --no-pager -n 10
+
+log "receiver down on start H"
+sleep 10
+
+check "qulog service is active while it waits for the Log Receiver" systemctl is-active qulog
+
+start_log_receiver
+wait_for_frame "receiver down on start H" 90
+
+check "Entry \"receiver down on start H\" is received once" test "$(count_frames "receiver down on start H")" -eq 1
+
 echo "--- Second installation"
 
 # The second run must not overwrite the existing configuration.
