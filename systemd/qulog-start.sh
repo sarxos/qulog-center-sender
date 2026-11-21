@@ -22,7 +22,7 @@ fi
 
 # Run jar exported by jbang export command.
 # The JVM options are the same as in the //JAVA_OPTIONS line in qulog.java. The CDS archive is
-# created on the first run and updated when the jar changes, the same as //CDS does with JBang.
+# created on the first run, and install.sh removes it when it exports a new jar.
 
 JAVA="$SDKMAN_DIR/candidates/java/current/bin/java"
 JAR="/opt/qulog/qulog.jar"

@@ -60,10 +60,12 @@ copy_binaries() {
 }
 
 # export qulog.java with its dependencies to /opt/qulog/qulog.jar and /opt/qulog/lib, so the
-# service starts it with java, without the JBang launcher (see qulog-start.sh)
+# service starts it with java, without the JBang launcher (see qulog-start.sh), and remove the CDS
+# archive, because java cannot use it with the new jar and does not create it again by itself
 
 export_jar() {
   sudo -u qulog bash -c "$SDK_INIT && cd /opt/qulog && jbang export portable --force -O qulog.jar qulog.java"
+  sudo rm -f /var/lib/qulog/qulog.jsa
 }
 
 # create symlink in /usr/local/bin

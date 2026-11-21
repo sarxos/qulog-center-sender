@@ -13,6 +13,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.time.temporal.ChronoUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.assertj.core.api.Assertions.entry;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
@@ -1091,6 +1092,60 @@ public class qulogTest {
 
 			assertThat(tag)
 				.isEqualTo(List.of("a", "b"));
+		}
+
+		@Test
+		void test_allJsonValueTypesAreParsed() {
+
+			final var json = qulog.journal.parse("""
+				{
+				  "TEXT": "hello",
+				  "INT": 42,
+				  "FLOAT": 1.5,
+				  "TRUE": true,
+				  "FALSE": false,
+				  "NULL": null,
+				  "OBJECT": { "A": "b" },
+				  "EMPTY": []
+				}""");
+
+			assertThat(json)
+				.containsExactly(
+					entry("TEXT", "hello"),
+					entry("INT", 42),
+					entry("FLOAT", 1.5),
+					entry("TRUE", true),
+					entry("FALSE", false),
+					entry("NULL", null),
+					entry("OBJECT", Map.of("A", "b")),
+					entry("EMPTY", List.of()));
+		}
+
+		@Test
+		void test_invalidJsonIsSkipped() {
+
+			final var json = qulog.journal.parse("{\"MESSAGE\": \"hello\"");
+
+			assertThat(json)
+				.isNull();
+		}
+
+		@Test
+		void test_jsonWhichIsNotObjectIsSkipped() {
+
+			final var json = qulog.journal.parse("[\"hello\"]");
+
+			assertThat(json)
+				.isNull();
+		}
+
+		@Test
+		void test_jsonWithDataAfterObjectIsSkipped() {
+
+			final var json = qulog.journal.parse("{\"MESSAGE\": \"hello\"} {}");
+
+			assertThat(json)
+				.isNull();
 		}
 
 		@Test

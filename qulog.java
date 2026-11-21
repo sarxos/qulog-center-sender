@@ -12,11 +12,11 @@
 // Dependencies are minimal:
 // - picocli - to gave nice command line interface
 // - mozilla rhino - to run JS rules for journal processing
-// - jackson-databind - to parse JSON journal entries
+// - jackson-core - to parse JSON journal entries (streaming parser, small and fast to load)
 
 //DEPS info.picocli:picocli:4.6.3
 //DEPS org.mozilla:rhino:1.9.2
-//DEPS tools.jackson.core:jackson-databind:3.0.2
+//DEPS tools.jackson.core:jackson-core:3.0.2
 
 import static java.net.NetworkInterface.getByInetAddress;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -28,6 +28,7 @@ import static java.util.Collections.emptyMap;
 import static java.util.function.Predicate.not;
 import static java.util.stream.Collectors.joining;
 import static picocli.CommandLine.executeHelpRequest;
+import static tools.jackson.core.JsonToken.END_ARRAY;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -56,6 +57,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -90,7 +92,10 @@ import picocli.CommandLine.ParentCommand;
 import picocli.CommandLine.ParseResult;
 import picocli.CommandLine.ScopeType;
 import picocli.CommandLine.Spec;
-import tools.jackson.databind.ObjectMapper;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
+import tools.jackson.core.ObjectReadContext;
+import tools.jackson.core.json.JsonFactory;
 
 
 /**
@@ -363,7 +368,7 @@ class qulog {
 		defaultValueProvider = ConfigFileDefaultValueProvider.class)
 	static class journal implements Runnable {
 
-		private static final ObjectMapper MAPPER = new ObjectMapper();
+		private static final JsonFactory JSON_FACTORY = new JsonFactory();
 		private static final UserIdMapper USER_ID_MAPPER = new UserIdMapper();
 
 		@ParentCommand
@@ -688,13 +693,87 @@ class qulog {
 			return json;
 		}
 
-		@SuppressWarnings("unchecked")
 		private static Map<String, Object> readJson(final String line) {
-			try {
-				return MAPPER.readValue(line, Map.class);
+			try (final var parser = JSON_FACTORY.createParser(ObjectReadContext.empty(), line)) {
+
+				final var token = parser.nextToken();
+
+				if (token != JsonToken.START_OBJECT) {
+					return null; // the journal entry must be a JSON object
+				}
+
+				final var json = readObject(parser);
+
+				if (parser.nextToken() != null) {
+					return null; // more data after the JSON object
+				}
+
+				return json;
+
 			} catch (Exception e) {
 				return null; // silently ignore all parsing errors
 			}
+		}
+
+		/**
+		 * Read the JSON object, when the parser is at its start token.
+		 *
+		 * @param parser the JSON parser
+		 * @return The object fields, in the same order as in the JSON.
+		 */
+		private static Map<String, Object> readObject(final JsonParser parser) {
+
+			final var object = new LinkedHashMap<String, Object>();
+
+			while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
+
+				final var name = parser.currentName();
+				final var token = parser.nextToken();
+				final var value = readValue(parser, token);
+
+				object.put(name, value);
+			}
+
+			return object;
+		}
+
+		/**
+		 * Read the JSON array, when the parser is at its start token.
+		 *
+		 * @param parser the JSON parser
+		 * @return The array items.
+		 */
+		private static List<Object> readArray(final JsonParser parser) {
+
+			final var array = new ArrayList<Object>();
+
+			for (var tok = parser.nextToken(); tok != END_ARRAY; tok = parser.nextToken()) {
+				final var value = readValue(parser, tok);
+				array.add(value);
+			}
+
+			return array;
+		}
+
+		/**
+		 * Read the JSON value which starts with the given token: objects to maps, arrays to lists,
+		 * and strings, numbers and booleans to the same Java values.
+		 *
+		 * @param parser the JSON parser
+		 * @param token the current token
+		 * @return The value, or null for the JSON null.
+		 */
+		private static Object readValue(final JsonParser parser, final JsonToken token) {
+			return switch (token) {
+				case START_OBJECT -> readObject(parser);
+				case START_ARRAY -> readArray(parser);
+				case VALUE_STRING -> parser.getString();
+				case VALUE_NUMBER_INT, VALUE_NUMBER_FLOAT -> parser.getNumberValue();
+				case VALUE_TRUE -> Boolean.TRUE;
+				case VALUE_FALSE -> Boolean.FALSE;
+				case VALUE_NULL -> null; // the JSON null
+				default -> throw new IllegalStateException("Unexpected JSON token " + token);
+			};
 		}
 
 		/**

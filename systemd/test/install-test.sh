@@ -251,6 +251,14 @@ run_install /tmp/install-2.log
 
 check "Second installation keeps /etc/qulog/qulog.cfg" grep -qx "$marker" /etc/qulog/qulog.cfg
 
+# The second installation exports a new jar, so the CDS archive must be created again for it.
+# Java writes the archive when it stops, so stop the service when it works with the new jar.
+
+log "after reinstall I"
+wait_for_frame "after reinstall I" 60
+systemctl stop qulog
+check "CDS archive is created again for the new jar" test /var/lib/qulog/qulog.jsa -nt /opt/qulog/qulog.jar
+
 echo "---"
 
 if [[ $FAILED -eq 0 ]]; then
