@@ -742,6 +742,168 @@ public class qulogTest {
 	}
 
 	@Nested
+	class RulesJournalEntry {
+
+		@TempDir
+		Path tempDir;
+
+		Rules newRules(final String filterBody) throws Exception {
+
+			final var rulesFile = tempDir.resolve("rules.js");
+			Files.writeString(rulesFile, "function filter() { " + filterBody + " }");
+
+			return new Rules(rulesFile);
+		}
+
+		@Test
+		void test_nestedMapIsJsObject() throws Exception {
+
+			final var json = json("MESSAGE", "hello", "META", json("UNIT", "ssh.service"));
+
+			final var filterBody = """
+				return { m: $LOG.META.UNIT + ' ' + typeof $LOG.META };
+				""";
+
+			try (final var rules = newRules(filterBody)) {
+
+				final var result = rules.filter(json);
+				final var message = result.getString("m").orElseThrow();
+
+				assertThat(message)
+					.isEqualTo("ssh.service object");
+			}
+		}
+
+		@Test
+		void test_sameFieldReturnsSameValue() throws Exception {
+
+			final var json = json("META", json("UNIT", "ssh.service"), "TAG", List.of("a"));
+
+			final var filterBody = """
+				const sameMeta = $LOG.META === $LOG.META;
+				const sameTag = $LOG.TAG === $LOG.TAG;
+				return { m: sameMeta + ' ' + sameTag };
+				""";
+
+			try (final var rules = newRules(filterBody)) {
+
+				final var result = rules.filter(json);
+				final var message = result.getString("m").orElseThrow();
+
+				assertThat(message)
+					.isEqualTo("true true");
+			}
+		}
+
+		@Test
+		void test_missingFieldIsUndefined() throws Exception {
+
+			final var json = json("MESSAGE", "hello");
+
+			final var filterBody = """
+				const otherType = typeof $LOG.OTHER;
+				const hasOther = 'OTHER' in $LOG;
+				const hasMessage = 'MESSAGE' in $LOG;
+				return { m: otherType + ' ' + hasOther + ' ' + hasMessage };
+				""";
+
+			try (final var rules = newRules(filterBody)) {
+
+				final var result = rules.filter(json);
+				final var message = result.getString("m").orElseThrow();
+
+				assertThat(message)
+					.isEqualTo("undefined false true");
+			}
+		}
+
+		@Test
+		void test_keysContainAllFields() throws Exception {
+
+			final var json = json("MESSAGE", "hello", "PRIORITY", "6", "TAG", List.of("a"));
+
+			final var filterBody = """
+				$LOG.MESSAGE;
+				return { m: Object.keys($LOG).join(',') };
+				""";
+
+			try (final var rules = newRules(filterBody)) {
+
+				final var result = rules.filter(json);
+				final var message = result.getString("m").orElseThrow();
+
+				assertThat(message)
+					.isEqualTo("MESSAGE,PRIORITY,TAG");
+			}
+		}
+
+		@Test
+		void test_entryCanBeConvertedToJson() throws Exception {
+
+			final var json = json("MESSAGE", "hello", "TAG", List.of("a", "b"));
+
+			final var filterBody = """
+				return { m: JSON.stringify($LOG) };
+				""";
+
+			try (final var rules = newRules(filterBody)) {
+
+				final var result = rules.filter(json);
+				final var message = result.getString("m").orElseThrow();
+
+				assertThat(message)
+					.isEqualTo("{\"MESSAGE\":\"hello\",\"TAG\":[\"a\",\"b\"]}");
+			}
+		}
+
+		@Test
+		void test_rulesCanChangeAndDeleteFields() throws Exception {
+
+			final var json = json("MESSAGE", "hello", "PRIORITY", "6", "TAG", List.of("a"));
+
+			final var filterBody = """
+				$LOG.MESSAGE = 'changed';
+				$LOG.NEW = 'new';
+				delete $LOG.TAG;
+				delete $LOG.PRIORITY;
+				const hasTag = 'TAG' in $LOG;
+				const keys = Object.keys($LOG).join(',');
+				return { m: $LOG.MESSAGE + ' ' + hasTag + ' ' + keys };
+				""";
+
+			try (final var rules = newRules(filterBody)) {
+
+				final var result = rules.filter(json);
+				final var message = result.getString("m").orElseThrow();
+
+				assertThat(message)
+					.isEqualTo("changed false MESSAGE,NEW");
+			}
+		}
+
+		@Test
+		void test_rulesDoNotChangeJournalEntry() throws Exception {
+
+			final var json = json("MESSAGE", "hello", "TAG", List.of("a"));
+
+			final var filterBody = """
+				$LOG.MESSAGE = 'changed';
+				delete $LOG.TAG;
+				return {};
+				""";
+
+			try (final var rules = newRules(filterBody)) {
+
+				rules.filter(json);
+
+				assertThat(json)
+					.containsEntry("MESSAGE", "hello")
+					.containsEntry("TAG", List.of("a"));
+			}
+		}
+	}
+
+	@Nested
 	class RulesReload {
 
 		static final String RULES_A = "function filter() { return { m: 'a' }; }";

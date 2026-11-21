@@ -55,10 +55,13 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.Set;
 import java.util.StringJoiner;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -1819,7 +1822,7 @@ class Rules implements AutoCloseable {
 	RulesResult filter(final Map<String, Object> log) {
 		try (final var context = enterContext()) {
 
-			scope.put("$LOG", scope, toJs(context, log));
+			scope.put("$LOG", scope, new JournalEntryObject(scope, log));
 
 			final var filter = (Function) scope.get("filter", scope);
 			final var result = filter.call(context, scope, scope, new Object[0]);
@@ -1861,37 +1864,6 @@ class Rules implements AutoCloseable {
 		return context;
 	}
 
-	/**
-	 * Convert the journal entry value to a JS value: maps to objects, lists to arrays, and strings,
-	 * numbers and booleans to the same JS values.
-	 */
-	private Object toJs(final Context context, final Object value) {
-
-		if (value instanceof Map<?, ?> map) {
-
-			final var object = context.newObject(scope);
-
-			for (final var entry : map.entrySet()) {
-				object.put(entry.getKey().toString(), object, toJs(context, entry.getValue()));
-			}
-
-			return object;
-		}
-
-		if (value instanceof List<?> list) {
-
-			final var elements = new Object[list.size()];
-
-			for (int i = 0; i < elements.length; i++) {
-				elements[i] = toJs(context, list.get(i));
-			}
-
-			return context.newArray(scope, elements);
-		}
-
-		return value;
-	}
-
 	private long getModificationTime() throws IOException {
 		return Files
 			.getLastModifiedTime(file)
@@ -1905,6 +1877,121 @@ class Rules implements AutoCloseable {
 	@Override
 	public void close() {
 		// nothing to release
+	}
+}
+
+/**
+ * The journal entry as a JS object for the rules ($LOG). The fields are not copied to the object
+ * when it is created. A field is read from the map and converted to a JS value only when the rules
+ * use it, because the rules use only a few of the many journal entry fields. The converted value is
+ * kept in the object, so the next read returns the same value. Maps are converted to objects of
+ * this class, lists to arrays, and strings, numbers and booleans stay the same. The rules can also
+ * add, change and delete the fields, the same as in a usual JS object.
+ */
+@SuppressWarnings("serial")
+class JournalEntryObject extends ScriptableObject {
+
+	private final Map<?, ?> fields;
+	/**
+	 * The names of the fields which the rules changed or deleted, so they are not read from the map.
+	 */
+	private final Set<String> overridden = new HashSet<>();
+
+	/**
+	 * @param scope the scope with the standard JS objects
+	 * @param fields the journal entry fields
+	 */
+	JournalEntryObject(final Scriptable scope, final Map<?, ?> fields) {
+		super(scope, getObjectPrototype(scope));
+		this.fields = fields;
+	}
+
+	@Override
+	public String getClassName() {
+		return "Object";
+	}
+
+	@Override
+	public Object get(final String name, final Scriptable start) {
+
+		if (super.has(name, start) || !isField(name)) {
+			return super.get(name, start);
+		}
+
+		final var value = toJs(fields.get(name));
+
+		super.put(name, this, value);
+
+		return value;
+	}
+
+	@Override
+	public boolean has(final String name, final Scriptable start) {
+		return super.has(name, start) || isField(name);
+	}
+
+	@Override
+	public void put(final String name, final Scriptable start, final Object value) {
+		overridden.add(name);
+		super.put(name, start, value);
+	}
+
+	@Override
+	public void delete(final String name) {
+		overridden.add(name);
+		super.delete(name);
+	}
+
+	@Override
+	public Object[] getIds() {
+
+		final var ids = new LinkedHashSet<Object>();
+
+		for (final var key : fields.keySet()) {
+			final var name = key.toString();
+			if (isField(name)) {
+				ids.add(name);
+			}
+		}
+
+		ids.addAll(Arrays.asList(super.getIds()));
+
+		return ids.toArray();
+	}
+
+	/**
+	 * A field of the map which the rules did not change or delete.
+	 */
+	private boolean isField(final String name) {
+		return !overridden.contains(name) && fields.containsKey(name);
+	}
+
+	/**
+	 * Convert the journal entry value to a JS value.
+	 */
+	private Object toJs(final Object value) {
+
+		final var scope = getParentScope();
+
+		if (value instanceof Map<?, ?> map) {
+			return new JournalEntryObject(scope, map);
+		}
+
+		if (value instanceof List<?> list) {
+
+			final var elements = new Object[list.size()];
+
+			for (int i = 0; i < elements.length; i++) {
+				elements[i] = toJs(list.get(i));
+			}
+
+			final var context = Context.getCurrentContext();
+			final var array = context.newArray(scope, elements);
+
+			return array;
+		}
+
+		return value;
 	}
 }
 
