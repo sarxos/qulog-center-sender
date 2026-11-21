@@ -12,6 +12,7 @@ import static java.net.InetAddress.getLoopbackAddress;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.time.temporal.ChronoUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
@@ -40,6 +41,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.graalvm.polyglot.PolyglotException;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -655,6 +657,85 @@ public class qulogTest {
 
 			assertThat(datetime.toInstant())
 				.isEqualTo(Instant.parse("2025-11-13T10:06:57Z"));
+		}
+	}
+
+	@Nested
+	class RulesSandbox {
+
+		@TempDir
+		Path tempDir;
+
+		/**
+		 * Create the rules from the given script with the 'filter' function body.
+		 */
+		Rules newRules(final String filterBody) throws Exception {
+
+			final var rulesFile = tempDir.resolve("rules.js");
+			Files.writeString(rulesFile, "function filter() { " + filterBody + " }");
+
+			return new Rules(rulesFile);
+		}
+
+		@Test
+		void test_rulesCanReadJournalEntry() throws Exception {
+
+			final var json = json("MESSAGE", "hello", "TAG", List.of("a", "b"));
+
+			try (final var rules = newRules("return { m: $LOG.MESSAGE + ' ' + $LOG.TAG[1] };")) {
+
+				final var result = rules.filter(json);
+				final var message = result.getMember("m").asString();
+
+				assertThat(message)
+					.isEqualTo("hello b");
+			}
+		}
+
+		@Test
+		void test_rulesCannotUseJavaClasses() throws Exception {
+
+			final var json = json("MESSAGE", "hello");
+
+			try (final var rules = newRules("Java.type('java.lang.Runtime').getRuntime().exec('id'); return {};")) {
+
+				final var thrown = catchThrowable(() -> rules.filter(json));
+
+				assertThat(thrown)
+					.isInstanceOf(PolyglotException.class)
+					.hasMessageContaining("Java is not defined");
+			}
+		}
+
+		@Test
+		void test_rulesCannotCallJavaMethodsOfJournalEntry() throws Exception {
+
+			final var json = json("MESSAGE", "hello");
+
+			try (final var rules = newRules("return { m: $LOG.getClass().getName() };")) {
+
+				final var thrown = catchThrowable(() -> rules.filter(json));
+
+				assertThat(thrown)
+					.isInstanceOf(PolyglotException.class);
+			}
+		}
+
+		@Test
+		void test_rulesCannotReadFiles() throws Exception {
+
+			final var json = json("MESSAGE", "hello");
+			final var otherFile = tempDir.resolve("other.js");
+
+			Files.writeString(otherFile, "var other = 1;");
+
+			try (final var rules = newRules("load('" + otherFile + "'); return {};")) {
+
+				final var thrown = catchThrowable(() -> rules.filter(json));
+
+				assertThat(thrown)
+					.isInstanceOf(PolyglotException.class);
+			}
 		}
 	}
 

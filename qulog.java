@@ -66,6 +66,7 @@ import java.util.stream.IntStream;
 import java.util.zip.CRC32;
 
 import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.HostAccess;
 import org.graalvm.polyglot.Source;
 import org.graalvm.polyglot.Value;
 
@@ -1749,6 +1750,18 @@ class Rules implements AutoCloseable {
 
 	private static final String LANG = "js";
 
+	/**
+	 * The rules can only read the journal entry ($LOG), which is a Java map with strings and lists.
+	 * They cannot use any other Java classes or methods, files, processes, threads, environment
+	 * variables or network, because the rules file is a script, which can come from anywhere, and it
+	 * runs with the permissions of the qulog service user.
+	 */
+	private static final HostAccess HOST_ACCESS = HostAccess
+		.newBuilder()
+		.allowMapAccess(true)
+		.allowListAccess(true)
+		.build();
+
 	private final Path file;
 	private long lastModifiedTime;
 	private Context context;
@@ -1801,8 +1814,8 @@ class Rules implements AutoCloseable {
 		close();
 
 		context = Context
-			.newBuilder()
-			.allowAllAccess(true)
+			.newBuilder(LANG)
+			.allowHostAccess(HOST_ACCESS)
 			.build();
 		context.eval(source);
 
