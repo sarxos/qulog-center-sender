@@ -132,7 +132,7 @@ Where:
 * `-n` is the process name.
 * `-c` is the category name to appear in QuLog Center.
 
-## Send Jornal Logs Matching Criteria
+## Send Journal Logs Matching Criteria
 
 Below will start reading journalctl logs in JSON format and forward them to the `qulog.java` script.
 The script will use `./rules-sample.js` file to filter them, extract some necessary information, and 
