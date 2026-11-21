@@ -1111,8 +1111,8 @@ class qulog {
 	}
 
 	/**
-	 * Print the message in the verbose mode. The message is created only in the verbose mode, so
-	 * an expensive message (e.g. the whole syslog frame) costs nothing when it is not printed.
+	 * Print the message in the verbose mode. The message is created only in the verbose mode, so an
+	 * expensive message (e.g. the whole syslog frame) costs nothing when it is not printed.
 	 *
 	 * @param caller the object which prints the message
 	 * @param message the supplier of the message
@@ -1838,14 +1838,19 @@ class LogReceiverConnection implements AutoCloseable {
  *
  * <p>
  * The rules can only read the journal entry, which is passed as a plain JS object. They cannot use
- * any Java classes, files, processes or network, because the rules file is a script, which can
- * come from anywhere, and it runs with the permissions of the qulog service user.
+ * any Java classes, files, processes or network, because the rules file is a script, which can come
+ * from anywhere, and it runs with the permissions of the qulog service user.
+ *
+ * <p>
+ * The Rhino context is entered once, when the rules are created, and exited when they are closed,
+ * so it is not entered and exited for each journal entry. The context belongs to the thread which
+ * created the rules, so the rules can be used only in this thread.
  */
 class Rules implements AutoCloseable {
 
 	/**
-	 * How often the rules file is checked for changes. The check reads the file attributes, so it is
-	 * not done for each journal entry.
+	 * How often the rules file is checked for changes. The check reads the file attributes, so it
+	 * is not done for each journal entry.
 	 */
 	static final Duration DEFAULT_CHECK_INTERVAL = Duration.ofSeconds(5);
 
@@ -1853,6 +1858,7 @@ class Rules implements AutoCloseable {
 	private final Duration checkInterval;
 	private long lastModifiedTime;
 	private Instant lastCheckTime;
+	private final Context context;
 	private Scriptable scope;
 
 	Rules(final Path file) throws IOException {
@@ -1862,7 +1868,14 @@ class Rules implements AutoCloseable {
 	Rules(final Path file, final Duration checkInterval) throws IOException {
 		this.file = file;
 		this.checkInterval = checkInterval;
-		load();
+		this.context = enterContext();
+
+		try {
+			load();
+		} catch (IOException | RuntimeException e) {
+			context.close(); // the rules are not created, so nobody closes them
+			throw e;
+		}
 	}
 
 	/**
@@ -1899,15 +1912,15 @@ class Rules implements AutoCloseable {
 	 * @return The value returned from the 'filter' function.
 	 */
 	RulesResult filter(final Map<String, Object> log) {
-		try (final var context = enterContext()) {
 
-			scope.put("$LOG", scope, new JournalEntryObject(scope, log));
+		checkThread();
 
-			final var filter = (Function) scope.get("filter", scope);
-			final var result = filter.call(context, scope, scope, new Object[0]);
+		scope.put("$LOG", scope, new JournalEntryObject(scope, log));
 
-			return new RulesResult(result);
-		}
+		final var filter = (Function) scope.get("filter", scope);
+		final var result = filter.call(context, scope, scope, new Object[0]);
+
+		return new RulesResult(result);
 	}
 
 	private void load() throws IOException {
@@ -1915,32 +1928,41 @@ class Rules implements AutoCloseable {
 		final var modificationTime = getModificationTime();
 		final var script = Files.readString(file);
 
-		try (final var context = enterContext()) {
+		checkThread();
 
-			final var newScope = context.initSafeStandardObjects();
+		final var newScope = context.initSafeStandardObjects();
 
-			context.evaluateString(newScope, script, file.getFileName().toString(), 1, null);
+		context.evaluateString(newScope, script, file.getFileName().toString(), 1, null);
 
-			scope = newScope;
-		}
-
+		scope = newScope;
 		lastModifiedTime = modificationTime;
 		lastCheckTime = Instant.now();
 	}
 
 	/**
 	 * Enter the Rhino context for the current thread. The safe standard objects and the class
-	 * shutter, which allows no Java class, do not let the rules file to use Java.
+	 * shutter, which allows no Java class, do not let the rules file to use Java. When other rules
+	 * in this thread are not closed yet, Rhino enters their context again, which has the same
+	 * settings already (the class shutter cannot be set again).
 	 */
 	private static Context enterContext() {
 
+		final var isNew = Context.getCurrentContext() == null;
 		final var context = Context.enter();
 
-		context.setInterpretedMode(true);
-		context.setLanguageVersion(Context.VERSION_ECMASCRIPT);
-		context.setClassShutter(className -> false);
+		if (isNew) {
+			context.setInterpretedMode(true);
+			context.setLanguageVersion(Context.VERSION_ECMASCRIPT);
+			context.setClassShutter(className -> false);
+		}
 
 		return context;
+	}
+
+	private void checkThread() {
+		if (Context.getCurrentContext() != context) {
+			throw new IllegalStateException("Rules can be used only in the thread which created them");
+		}
 	}
 
 	private long getModificationTime() throws IOException {
@@ -1950,12 +1972,12 @@ class Rules implements AutoCloseable {
 	}
 
 	/**
-	 * Nothing to release, because Rhino keeps no resources between the calls. The rules stay
-	 * {@link AutoCloseable}, so the callers do not depend on the JS engine.
+	 * Exit the Rhino context. It must be called in the thread which created the rules.
 	 */
 	@Override
 	public void close() {
-		// nothing to release
+		checkThread();
+		context.close();
 	}
 }
 
@@ -1972,7 +1994,8 @@ class JournalEntryObject extends ScriptableObject {
 
 	private final Map<?, ?> fields;
 	/**
-	 * The names of the fields which the rules changed or deleted, so they are not read from the map.
+	 * The names of the fields which the rules changed or deleted, so they are not read from the
+	 * map.
 	 */
 	private final Set<String> overridden = new HashSet<>();
 

@@ -53,6 +53,7 @@ import org.junit.platform.launcher.TestExecutionListener;
 import org.junit.platform.launcher.TestIdentifier;
 import org.junit.platform.launcher.TestPlan;
 
+import org.mozilla.javascript.Context;
 import org.mozilla.javascript.RhinoException;
 
 import picocli.CommandLine.Help;
@@ -901,6 +902,93 @@ public class qulogTest {
 					.containsEntry("MESSAGE", "hello")
 					.containsEntry("TAG", List.of("a"));
 			}
+		}
+	}
+
+	@Nested
+	class RulesContext {
+
+		@TempDir
+		Path tempDir;
+
+		Rules newRules() throws Exception {
+
+			final var rulesFile = tempDir.resolve("rules.js");
+			Files.writeString(rulesFile, "function filter() { return { m: $LOG.MESSAGE }; }");
+
+			return new Rules(rulesFile);
+		}
+
+		@Test
+		void test_contextIsExitedWhenRulesAreClosed() throws Exception {
+
+			try (final var rules = newRules()) {
+				rules.filter(json("MESSAGE", "hello"));
+			}
+
+			final var context = Context.getCurrentContext();
+
+			assertThat(context)
+				.isNull();
+		}
+
+		@Test
+		void test_contextIsExitedWhenRulesFileIsInvalid() throws Exception {
+
+			final var rulesFile = tempDir.resolve("rules.js");
+			Files.writeString(rulesFile, "function filter( {");
+
+			final var thrown = catchThrowable(() -> new Rules(rulesFile));
+			final var context = Context.getCurrentContext();
+
+			assertThat(thrown)
+				.isInstanceOf(RhinoException.class);
+			assertThat(context)
+				.isNull();
+		}
+
+		@Test
+		void test_twoRulesCanBeUsedInSameThread() throws Exception {
+
+			try (final var first = newRules(); final var second = newRules()) {
+
+				final var firstResult = first.filter(json("MESSAGE", "first"));
+				final var secondResult = second.filter(json("MESSAGE", "second"));
+				final var firstMessage = firstResult.getString("m").orElseThrow();
+				final var secondMessage = secondResult.getString("m").orElseThrow();
+
+				assertThat(firstMessage)
+					.isEqualTo("first");
+				assertThat(secondMessage)
+					.isEqualTo("second");
+			}
+
+			final var context = Context.getCurrentContext();
+
+			assertThat(context)
+				.isNull();
+		}
+
+		@Test
+		void test_rulesCannotBeUsedInOtherThread() throws Exception {
+
+			final var json = json("MESSAGE", "hello");
+			final var thrown = new AtomicReference<Throwable>();
+
+			try (final var rules = newRules()) {
+
+				final var thread = new Thread(() -> {
+					final var error = catchThrowable(() -> rules.filter(json));
+					thrown.set(error);
+				});
+
+				thread.start();
+				thread.join();
+			}
+
+			assertThat(thrown.get())
+				.isInstanceOf(IllegalStateException.class)
+				.hasMessageContaining("only in the thread which created them");
 		}
 	}
 
