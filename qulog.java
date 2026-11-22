@@ -67,7 +67,6 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.StringJoiner;
-import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
@@ -608,10 +607,10 @@ class qulog {
 			final var source = parent.source;
 			final var application = new LogApplication(resultApplication, processName, processId);
 			final var category = new LogCategory(resultCategory);
-			final var messageId = UUID.randomUUID();
+			final var messageType = getMessageType(result, application, category);
 
-			final var sd = new LogStructuredData(source, application, category, userName, messageId);
-			return new LogEntry(logLevel, datetime, source, application, sd, resultMessage, messageId);
+			final var sd = new LogStructuredData(source, application, category, userName, messageType);
+			return new LogEntry(logLevel, datetime, source, application, sd, resultMessage, messageType);
 		}
 
 		/**
@@ -649,6 +648,26 @@ class qulog {
 				.map(String::trim)
 				.filter(not(String::isEmpty))
 				.orElse(journalMessage);
+		}
+
+		/**
+		 * Get the message type from the rules result, or the default message type of the application
+		 * and category. The same kind of event must have the same message type, because QuLog Center
+		 * uses it for the event flags and the grouping by message.
+		 *
+		 * @param result the rules result
+		 * @param application the log application
+		 * @param category the log category
+		 * @return The message type, at most 32 printable US-ASCII characters.
+		 */
+		private static String getMessageType(final RulesResult result, final LogApplication application, final LogCategory category) {
+			return getMember(result, "messageType")
+				.or(() -> getMember(result, "typ"))
+				.or(() -> getMember(result, "t"))
+				.map(String::trim)
+				.filter(not(String::isEmpty))
+				.map(LogEntry::toMessageType)
+				.orElseGet(() -> LogEntry.getDefaultMessageType(application, category));
 		}
 
 		private static String getJournalLogMessage(final Map<String, Object> json) {
@@ -977,6 +996,18 @@ class qulog {
 			completionCandidates = LogLevelCandidates.class)
 		private LogLevel optLogLevel;
 
+		@Option(
+			order = 14,
+			names = { "-t", "--message-type" },
+			paramLabel = "<id>",
+			description = """
+				Optional type of the message, at most 32 ASCII
+				characters. QuLog Center uses it for event flags
+				and to group the logs by message. When it is not
+				given, it is created from the application and the
+				category names.""")
+		private String optMessageType;
+
 		@Parameters(index = "0", description = "Log message to send")
 		private String parMessage;
 
@@ -988,11 +1019,11 @@ class qulog {
 			final var source = parent.source;
 			final var application = new LogApplication(optApplicationName, optProcessName);
 			final var category = new LogCategory(optCategoryName);
-			final var messageId = UUID.randomUUID();
+			final var messageType = getMessageType(application, category);
 			final var user = System.getProperty("user.name");
 
-			final var sd = new LogStructuredData(source, application, category, user, messageId);
-			final var entry = new LogEntry(level, datetime, source, application, sd, parMessage, messageId);
+			final var sd = new LogStructuredData(source, application, category, user, messageType);
+			final var entry = new LogEntry(level, datetime, source, application, sd, parMessage, messageType);
 
 			try (final var connection = new LogReceiverConnection(parent.quLogSocketAddress)) {
 				parent.send(entry, connection);
@@ -1003,6 +1034,21 @@ class qulog {
 			parent.log(this, () -> "Sending log entry: " + entry.toLogString());
 			parent.log(this, "From: " + source.name() + " " + source.hostname() + "/" + source.ip() + " (" + source.mac() + ")");
 			parent.log(this, "To: " + parent.quLogSocketAddress);
+		}
+
+		/**
+		 * Get the message type from the --message-type option, or the default message type of the
+		 * application and category when the option is not given.
+		 *
+		 * @param application the log application
+		 * @param category the log category
+		 * @return The message type, at most 32 printable US-ASCII characters.
+		 */
+		private String getMessageType(final LogApplication application, final LogCategory category) {
+			return Optional
+				.ofNullable(optMessageType)
+				.map(LogEntry::toMessageType)
+				.orElseGet(() -> LogEntry.getDefaultMessageType(application, category));
 		}
 	}
 
@@ -1318,7 +1364,7 @@ record LogStructuredData(
 	LogApplication application,
 	LogCategory category,
 	String user,
-	UUID messageId) {
+	String messageType) {
 
 	@Override
 	public String toString() {
@@ -1333,7 +1379,7 @@ record LogStructuredData(
 			param("application_id", application.id()),
 			param("category", category.name()),
 			param("category_id", category.id()),
-			param("message_id", LogEntry.formatMessageId(messageId)),
+			param("message_id", messageType), // QuLog Center keeps the message type in message_id
 			param("extra_data", ""),
 			param("client_id", ""),
 			param("client_app", ""),
@@ -1378,7 +1424,7 @@ record LogEntry(
 	String processName,
 	long processId,
 	String message,
-	UUID messageId,
+	String messageType,
 	LogStructuredData sd) {
 
 	static final int VERSION = 1;
@@ -1396,6 +1442,16 @@ record LogEntry(
 	static final int MAX_APP_NAME_LENGTH = 48;
 
 	/**
+	 * Maximum length of the message type. It is sent in the MSGID header field, which RFC 5424
+	 * section 6.2.7 defines as the type of the message, with at most 32 characters (MSGID = NILVALUE /
+	 * 1*32PRINTUSASCII), and in the message_id SD parameter, which QuLog Center stores in a column
+	 * with 32 ASCII characters.
+	 */
+	static final int MAX_MESSAGE_TYPE_LENGTH = 32;
+
+	private static final String MESSAGE_TYPE_PREFIX = "QLSM-";
+
+	/**
 	 * Explicit RFC 5424 timestamp format. Do not use {@link OffsetDateTime#toString()} because it
 	 * omits seconds when they are zero, while RFC 5424 requires them.
 	 */
@@ -1408,7 +1464,7 @@ record LogEntry(
 		final LogApplication app,
 		final LogStructuredData sd,
 		final String msg,
-		final UUID msgId) {
+		final String msgId) {
 
 		this(level.pri, VERSION, trunc(datetime), local.hostname(), app.name(),
 			app.procName(),
@@ -1438,7 +1494,7 @@ record LogEntry(
 			.add(toHeaderField(hostname, MAX_HOSTNAME_LENGTH))
 			.add(toHeaderField(processName, MAX_APP_NAME_LENGTH))
 			.add(Long.toString(processId))
-			.add(formatMessageId(messageId))
+			.add(messageType)
 			.add(sd.toString())
 			.add(toSingleLine(message));
 
@@ -1482,16 +1538,27 @@ record LogEntry(
 	}
 
 	/**
-	 * Format the message ID as 32 hexadecimal digits, which is the UUID without dashes. RFC 5424
-	 * allows at most 32 characters in the MSGID field, and QuLog Center stores the message ID in a
-	 * column with 32 characters, so the UUID with dashes (36 characters) does not fit.
+	 * Make the message type valid for the MSGID header field and the QuLog Center database: only
+	 * printable US-ASCII characters (others are replaced with the underscore), at most 32 of them.
 	 *
-	 * @param messageId the message ID
-	 * @return The message ID with 32 characters.
+	 * @param messageType the message type
+	 * @return The valid message type.
 	 * @see https://datatracker.ietf.org/doc/html/rfc5424#section-6.2.7
 	 */
-	static String formatMessageId(final UUID messageId) {
-		return messageId.toString().replace("-", "");
+	static String toMessageType(final String messageType) {
+		return toHeaderField(messageType, MAX_MESSAGE_TYPE_LENGTH);
+	}
+
+	/**
+	 * Create the message type of the application and category, which is the same for all events with
+	 * this application and category, in the same form as the application and category IDs.
+	 *
+	 * @param application the log application
+	 * @param category the log category
+	 * @return The message type, for example "QLSM-1x2y3z".
+	 */
+	static String getDefaultMessageType(final LogApplication application, final LogCategory category) {
+		return MESSAGE_TYPE_PREFIX + qulog.getShortId(application.name() + "\n" + category.name());
 	}
 
 	/**

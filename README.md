@@ -131,6 +131,9 @@ Where:
 * `-a` is the application name to appear in QuLog Center.
 * `-n` is the process name.
 * `-c` is the category name to appear in QuLog Center.
+* `-t` (`--message-type`) is the optional type of the message, at most 32 ASCII characters (see
+  [Message Type](#message-type)). When it is not given, it is created from the application and
+  category names.
 
 ## Send Journal Logs Matching Criteria
 
@@ -244,6 +247,7 @@ the `application`, `category`, `message`, `level` and `user` properties can be a
 * Message:* `message` → `msg` → `m`.
 * Log level: `level` → `lvl` → `l`.
 * User name: `user` → `usr` → `u`.
+* Message type: `messageType` → `typ` → `t`.
 
 So this:
 
@@ -366,6 +370,43 @@ Message extraction precedence:
 1. From `object` returned by `filter()` function or, if not present
 2. From `MESSAGE` property in journal record or, if not present
 3. The record is discarded (not sent to QuLog Center).
+
+Message type extraction precedence:
+1. From `messageType` (or `typ`, `t`) property in `object` returned by `filter()` function or, if not present
+2. The default message type `QLSM-<id>` is created from the application and category names. It is
+   the same for all events with the same application and category.
+
+Characters other than printable US-ASCII (for example spaces and national characters) in the
+message type are replaced with `_`, and the message type is cut to 32 characters.
+
+## Message Type
+
+The message type tells which kind of event the log entry is, for example a user login or a failed
+SSH login. QuLog Center uses it for the event flags (Event Flags in QuLog Center) and for the
+grouping by message. These work only when the same kind of event always has the same message type.
+`qulog` sends the message type in the `MSGID` header field, which RFC 5424 defines as the type of
+the message, and in the `message_id` parameter, which is the name that QuLog Center uses for it.
+
+The default message type is enough in most cases. It is the same for all events with the same
+application and category, but it cannot tell apart different kinds of events in one category.
+When you need this, for example to flag only failed logins and not all user access events, give a
+`messageType` in the rule, such as `"user-login"` or `"ssh-failed"`. Use the same message type for
+the same kind of event, and never a value which changes with each event (for example a time or a
+user name).
+
+If you are not sure whether to give a `messageType`, do not give it. `qulog` then creates a stable
+message type from the application and category names.
+
+```javascript
+if ($LOG._COMM == 'systemd-logind' && $LOG.MESSAGE.startsWith("New session")) {
+  return {
+    application: "Logind Service",
+    category: "User Access",
+    message: "User " + $LOG.USER_ID + " logged in.",
+    messageType: "user-login",
+  };
+}
+```
 
 # Log Receive RFC 5424 Incompatibilities
 

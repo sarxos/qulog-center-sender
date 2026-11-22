@@ -35,7 +35,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -275,22 +274,22 @@ public class qulogTest {
 		/**
 		 * Create a log entry with fixed test values, except the date and time and the message.
 		 */
-		LogEntry newLogEntry(final OffsetDateTime datetime, final UUID messageId, final String message) {
+		LogEntry newLogEntry(final OffsetDateTime datetime, final String messageType, final String message) {
 
 			final var source = new LogSource("Test", "10.0.0.1", "AA:BB:CC:DD:EE:FF", "host");
 			final var application = new LogApplication("App", "proc", 123);
 			final var category = new LogCategory("Cat");
-			final var sd = new LogStructuredData(source, application, category, "user", messageId);
+			final var sd = new LogStructuredData(source, application, category, "user", messageType);
 
-			return new LogEntry(LogLevel.INFO, datetime, source, application, sd, message, messageId);
+			return new LogEntry(LogLevel.INFO, datetime, source, application, sd, message, messageType);
 		}
 
 		@Test
 		void test_logEntryIsFormattedAsSyslogFrame() {
 
-			final var messageId = UUID.fromString("123e4567-e89b-12d3-a456-426614174000");
+			final var messageType = "123e4567e89b12d3a456426614174000";
 			final var datetime = OffsetDateTime.of(2025, 7, 1, 11, 22, 33, 0, ZoneOffset.ofHours(2));
-			final var entry = newLogEntry(datetime, messageId, "hello");
+			final var entry = newLogEntry(datetime, messageType, "hello");
 			final var frame = entry.toString();
 
 			assertThat(frame)
@@ -302,9 +301,9 @@ public class qulogTest {
 		@Test
 		void test_timestampHasSecondsWhenSecondsAreZero() {
 
-			final var messageId = UUID.randomUUID();
+			final var messageType = "QLSM-test";
 			final var datetime = OffsetDateTime.of(2025, 7, 1, 11, 0, 0, 0, ZoneOffset.ofHours(2));
-			final var entry = newLogEntry(datetime, messageId, "hello");
+			final var entry = newLogEntry(datetime, messageType, "hello");
 			final var frame = entry.toString();
 
 			assertThat(frame)
@@ -314,9 +313,9 @@ public class qulogTest {
 		@Test
 		void test_lineBreaksInMessageAreReplacedWithSpaces() {
 
-			final var messageId = UUID.randomUUID();
+			final var messageType = "QLSM-test";
 			final var datetime = OffsetDateTime.of(2025, 7, 1, 11, 22, 33, 0, ZoneOffset.ofHours(2));
-			final var entry = newLogEntry(datetime, messageId, "one\ntwo\r\nthree\rfour");
+			final var entry = newLogEntry(datetime, messageType, "one\ntwo\r\nthree\rfour");
 			final var frame = entry.toString();
 			final var lineBreakIndex = frame.indexOf('\n');
 
@@ -333,10 +332,10 @@ public class qulogTest {
 			final var source = new LogSource("Test", "10.0.0.1", "AA:BB:CC:DD:EE:FF", "{message}");
 			final var application = new LogApplication("App", "{proc_id}", 123);
 			final var category = new LogCategory("Cat");
-			final var messageId = UUID.fromString("123e4567-e89b-12d3-a456-426614174000");
+			final var messageType = "123e4567e89b12d3a456426614174000";
 			final var datetime = OffsetDateTime.of(2025, 7, 1, 11, 22, 33, 0, ZoneOffset.ofHours(2));
-			final var sd = new LogStructuredData(source, application, category, "user", messageId);
-			final var entry = new LogEntry(LogLevel.INFO, datetime, source, application, sd, "hello", messageId);
+			final var sd = new LogStructuredData(source, application, category, "user", messageType);
+			final var entry = new LogEntry(LogLevel.INFO, datetime, source, application, sd, "hello", messageType);
 			final var frame = entry.toString();
 
 			assertThat(frame)
@@ -345,17 +344,16 @@ public class qulogTest {
 		}
 
 		@Test
-		void test_messageIdHasAtMost32Characters() {
+		void test_messageTypeHasAtMost32Characters() {
 
-			final var messageId = UUID.randomUUID();
+			final var messageType = LogEntry.toMessageType("user login ąę 0123456789012345678901234567890");
 			final var datetime = OffsetDateTime.of(2025, 7, 1, 11, 22, 33, 0, ZoneOffset.ofHours(2));
-			final var entry = newLogEntry(datetime, messageId, "hello");
+			final var entry = newLogEntry(datetime, messageType, "hello");
 			final var frame = entry.toString();
-			final var headerMessageId = frame.split(" ")[5];
+			final var headerMessageType = frame.split(" ")[5];
 
-			assertThat(headerMessageId)
-				.hasSize(32)
-				.matches("[0-9a-f]+");
+			assertThat(headerMessageType)
+				.isEqualTo("user_login____012345678901234567");
 		}
 	}
 
@@ -368,10 +366,10 @@ public class qulogTest {
 			final var source = new LogSource("Test", "10.0.0.1", "AA:BB:CC:DD:EE:FF", "host");
 			final var application = new LogApplication("App", "Web Content", 123);
 			final var category = new LogCategory("Cat");
-			final var messageId = UUID.fromString("123e4567-e89b-12d3-a456-426614174000");
+			final var messageType = "123e4567e89b12d3a456426614174000";
 			final var datetime = OffsetDateTime.of(2025, 7, 1, 11, 22, 33, 0, ZoneOffset.ofHours(2));
-			final var sd = new LogStructuredData(source, application, category, "user", messageId);
-			final var entry = new LogEntry(LogLevel.INFO, datetime, source, application, sd, "hello", messageId);
+			final var sd = new LogStructuredData(source, application, category, "user", messageType);
+			final var entry = new LogEntry(LogLevel.INFO, datetime, source, application, sd, "hello", messageType);
 			final var frame = entry.toString();
 
 			assertThat(frame)
@@ -418,9 +416,9 @@ public class qulogTest {
 			final var source = new LogSource("Test", "10.0.0.1", "AA:BB:CC:DD:EE:FF", "host");
 			final var application = new LogApplication("App", "proc", 123);
 			final var category = new LogCategory(categoryName);
-			final var messageId = UUID.randomUUID();
+			final var messageType = "QLSM-test";
 
-			return new LogStructuredData(source, application, category, user, messageId);
+			return new LogStructuredData(source, application, category, user, messageType);
 		}
 
 		@Test
@@ -1653,11 +1651,11 @@ public class qulogTest {
 			final var source = new LogSource("Test", "10.0.0.1", "AA:BB:CC:DD:EE:FF", "host");
 			final var application = new LogApplication("App", "proc", 123);
 			final var category = new LogCategory("Cat");
-			final var messageId = UUID.randomUUID();
+			final var messageType = "QLSM-test";
 			final var datetime = qulog.getEventDateTime();
-			final var sd = new LogStructuredData(source, application, category, "user", messageId);
+			final var sd = new LogStructuredData(source, application, category, "user", messageType);
 
-			return new LogEntry(LogLevel.INFO, datetime, source, application, sd, message, messageId);
+			return new LogEntry(LogLevel.INFO, datetime, source, application, sd, message, messageType);
 		}
 
 		/**
@@ -1861,6 +1859,201 @@ public class qulogTest {
 				.hasSize(1);
 			assertThat(frames.get(0))
 				.contains("mac=\"aa:bb:cc:dd:ee:ff\"");
+		}
+	}
+
+	@Nested
+	class MessageType {
+
+		@TempDir
+		Path tempDir;
+
+		/**
+		 * Run the journal command with the given rules 'filter' function body and journal entries.
+		 *
+		 * @return The syslog frames received by the fake Log Receiver.
+		 */
+		List<String> sendWithRules(final String filterBody, final String stdin) throws Exception {
+
+			final var rulesFile = tempDir.resolve("rules.js");
+			Files.writeString(rulesFile, "function filter() { " + filterBody + " }");
+
+			final var receiver = new LogReceiver();
+			final var port = Integer.toString(receiver.port());
+			final var result = executeWithStdin(stdin,
+				"journal",
+				"-s", "Test",
+				"-h", "127.0.0.1",
+				"-p", port,
+				"--mac", "AA:BB:CC:DD:EE:FF",
+				"-r", rulesFile.toString());
+
+			receiver.close();
+
+			assertThat(result.exitCode())
+				.isZero();
+
+			final var frames = receiver.frames();
+
+			return frames;
+		}
+
+		/**
+		 * @return The MSGID header field of the syslog frame.
+		 */
+		String headerMessageType(final String frame) {
+			return frame.split(" ")[5];
+		}
+
+		@Test
+		void test_rulesCanGiveMessageType() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				  messageType: 'user-login',
+				};
+				""";
+
+			final var frames = sendWithRules(filterBody, "{\"MESSAGE\":\"hello\"}\n");
+			final var frame = frames.get(0);
+			final var messageType = headerMessageType(frame);
+
+			assertThat(messageType)
+				.isEqualTo("user-login");
+			assertThat(frame)
+				.contains("message_id=\"user-login\"");
+		}
+
+		@Test
+		void test_messageTypeHasShortcuts() throws Exception {
+
+			final var filterBody = """
+				if ($LOG.MESSAGE == 'first') {
+				  return {
+				    application: 'App',
+				    typ: 'first-type',
+				  };
+				}
+				return {
+				  application: 'App',
+				  t: 'second-type',
+				};
+				""";
+
+			final var stdin = """
+				{"MESSAGE":"first"}
+				{"MESSAGE":"second"}
+				""";
+
+			final var frames = sendWithRules(filterBody, stdin);
+			final var first = headerMessageType(frames.get(0));
+			final var second = headerMessageType(frames.get(1));
+
+			assertThat(first)
+				.isEqualTo("first-type");
+			assertThat(second)
+				.isEqualTo("second-type");
+		}
+
+		@Test
+		void test_messageTypeFromRulesIsMadeValid() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				  messageType: ' user login ąę 0123456789012345678901234567890 ',
+				};
+				""";
+
+			final var frames = sendWithRules(filterBody, "{\"MESSAGE\":\"hello\"}\n");
+			final var messageType = headerMessageType(frames.get(0));
+
+			assertThat(messageType)
+				.isEqualTo("user_login____012345678901234567");
+		}
+
+		@Test
+		void test_defaultMessageTypeIsStableForApplicationAndCategory() throws Exception {
+
+			final var filterBody = """
+				if ($LOG.MESSAGE == 'other') {
+				  return {
+				    application: 'App',
+				    category: 'Other',
+				  };
+				}
+				return {
+				  application: 'App',
+				  category: 'Cat',
+				};
+				""";
+
+			final var stdin = """
+				{"MESSAGE":"first"}
+				{"MESSAGE":"second"}
+				{"MESSAGE":"other"}
+				""";
+
+			final var frames = sendWithRules(filterBody, stdin);
+			final var first = headerMessageType(frames.get(0));
+			final var second = headerMessageType(frames.get(1));
+			final var other = headerMessageType(frames.get(2));
+
+			assertThat(first)
+				.startsWith("QLSM-")
+				.hasSizeLessThanOrEqualTo(32)
+				.isEqualTo(second)
+				.isNotEqualTo(other);
+		}
+
+		@Test
+		void test_emptyMessageTypeFromRulesUsesDefault() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				  category: 'Cat',
+				  messageType: '  ',
+				};
+				""";
+
+			final var frames = sendWithRules(filterBody, "{\"MESSAGE\":\"hello\"}\n");
+			final var application = new LogApplication("App", "proc");
+			final var category = new LogCategory("Cat");
+			final var expected = LogEntry.getDefaultMessageType(application, category);
+			final var messageType = headerMessageType(frames.get(0));
+
+			assertThat(messageType)
+				.isEqualTo(expected);
+		}
+
+		@Test
+		void test_testCommandSendsMessageTypeOption() throws Exception {
+
+			final var receiver = new LogReceiver();
+			final var port = Integer.toString(receiver.port());
+			final var result = execute(
+				"test",
+				"-s", "Test",
+				"-h", "127.0.0.1",
+				"-p", port,
+				"--mac", "AA:BB:CC:DD:EE:FF",
+				"-a", "App",
+				"-n", "proc",
+				"-c", "Cat",
+				"--message-type", "backup-done",
+				"hello");
+
+			receiver.close();
+
+			final var frames = receiver.frames();
+			final var messageType = headerMessageType(frames.get(0));
+
+			assertThat(result.exitCode())
+				.isZero();
+			assertThat(messageType)
+				.isEqualTo("backup-done");
 		}
 	}
 
