@@ -149,6 +149,22 @@ journalctl -o json -f | ./qulog.java journal \
 Where:
 * `-r` is the path to the JS file containing filtering and extraction rules.
 
+## Check Rules With Dry Run
+
+Use the `--dry-run` option to check the rules with the real journal entries, without the
+QuLog Center. The `qulog journal` subcommand applies the rules and prints the syslog frames
+to the standard output, instead of sending them to the Log Receiver. It does not connect to
+the Log Receiver and does not change the cursor file. The `-h` option is still necessary,
+because the local IP and MAC addresses in the frames come from the network route to this host.
+
+```
+journalctl -o json -n 1000 | ./qulog.java journal \
+  -s MyLinuxBox \
+  -h 10.0.3.4 \
+  -r ./rules-sample.js \
+  --dry-run
+```
+
 # QNAP QuLoG Center Log Receiver Configuration
 
 One need to configure QuLog Center Log Receiver to accept remote logs before attempting

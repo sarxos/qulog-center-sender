@@ -38,11 +38,13 @@ import java.io.FileReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
 import java.net.Socket;
 import java.net.SocketException;
+import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
 import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
@@ -291,10 +293,11 @@ class qulog {
 			.commandSpec()
 			.userObject();
 
-		final var shouldWaitForLogReceiver = subcommand instanceof journal;
+		final var isDryRun = subcommand instanceof journal command && command.isDryRun;
+		final var shouldWaitForLogReceiver = subcommand instanceof journal && !isDryRun;
 
 		try {
-			init(shouldWaitForLogReceiver);
+			init(shouldWaitForLogReceiver, isDryRun);
 		} catch (IOException e) {
 			error(this, "Initialization failed", e);
 			return -1;
@@ -312,13 +315,15 @@ class qulog {
 	 * again after a delay, which is doubled after each failure, up to 60 seconds. The address is
 	 * resolved again in each attempt, because also the DNS can be not available yet. The error is
 	 * thrown also when the local MAC address cannot be detected, because waiting does not help in
-	 * this case.
+	 * this case. In the dry run, the Log Receiver is not connected, so it does not have to be
+	 * available.
 	 *
 	 * @param shouldWaitForLogReceiver wait until the Log Receiver is available
+	 * @param isDryRun do not connect to the Log Receiver
 	 * @throws IOException when the initialization failed
 	 * @throws InterruptedException when the thread is interrupted while waiting
 	 */
-	private void init(final boolean shouldWaitForLogReceiver) throws IOException, InterruptedException {
+	private void init(final boolean shouldWaitForLogReceiver, final boolean isDryRun) throws IOException, InterruptedException {
 
 		var failures = 0;
 		var delay = LogReceiverConnection.FIRST_RETRY_DELAY;
@@ -326,7 +331,7 @@ class qulog {
 		while (true) {
 			try {
 				quLogSocketAddress = getQuLogRemoteAddress(optHost, optPort);
-				source = getLocalAddressesFor(optSourceName, quLogSocketAddress);
+				source = getLocalAddressesFor(optSourceName, quLogSocketAddress, isDryRun);
 				break;
 			} catch (MacAddressDetectionException e) {
 				throw e; // the MAC address does not appear later, so do not wait
@@ -451,6 +456,18 @@ class qulog {
 				entries (see systemd/qulog-start.sh).%n""")
 		private Path cursorFilePath;
 
+		@Option(
+			order = 16,
+			names = { "--dry-run" },
+			description = """
+				Test mode. Read the journal entries and apply the
+				rules, but print the syslog frames to STDOUT and do
+				not send them to the Log Receiver. Use it to check
+				the rules with the real journal entries. The Log
+				Receiver is not connected, and the cursor file is
+				not changed.%n""")
+		private boolean isDryRun;
+
 		@Override
 		public void run() {
 
@@ -458,8 +475,8 @@ class qulog {
 
 			try (
 				final var rules = new Rules(rulesFilePath);
-				final var connection = new LogReceiverConnection(parent.quLogSocketAddress);
-				final var cursor = cursorFilePath != null ? new JournalCursor(cursorFilePath) : null;
+				final var connection = createConnection();
+				final var cursor = createCursor();
 				final var stdin = reader(System.in)) {
 
 				parent.log(this, "Loaded rules file " + rulesFilePath);
@@ -470,7 +487,11 @@ class qulog {
 					final var entry = toLogEntry(rules, json);
 
 					if (entry != null) {
-						deliver(connection, entry);
+						if (isDryRun) {
+							print(entry);
+						} else {
+							deliver(connection, entry);
+						}
 					}
 
 					updateCursor(cursor, json);
@@ -497,6 +518,45 @@ class qulog {
 				parent.error(this, "Failed to process journal entry", e);
 				return null;
 			}
+		}
+
+		/**
+		 * @return The connection to the Log Receiver, or null in the dry run.
+		 */
+		private LogReceiverConnection createConnection() {
+
+			if (isDryRun) {
+				return null; // the dry run does not send the log entries
+			}
+
+			return new LogReceiverConnection(parent.quLogSocketAddress);
+		}
+
+		/**
+		 * @return The journal cursor, or null when there is no cursor file or in the dry run.
+		 */
+		private JournalCursor createCursor() {
+
+			if (cursorFilePath == null) {
+				return null; // the cursor is not saved
+			}
+
+			if (isDryRun) {
+				return null; // the dry run does not change the cursor file
+			}
+
+			return new JournalCursor(cursorFilePath);
+		}
+
+		/**
+		 * Print the syslog frame of the log entry, in the dry run.
+		 */
+		private void print(final LogEntry entry) {
+
+			final var out = parent.spec.commandLine().getOut();
+
+			out.print(entry);
+			out.flush();
 		}
 
 		/**
@@ -1002,28 +1062,66 @@ class qulog {
 		connection.send(entry);
 	}
 
-	private LogSource getLocalAddressesFor(final String name, final InetSocketAddress remote) throws IOException {
+	private LogSource getLocalAddressesFor(final String name, final InetSocketAddress remote, final boolean isDryRun) throws IOException {
 
+		final var local = isDryRun
+			? getLocalAddressWithoutConnection(remote)
+			: getLocalAddressWithConnection(remote);
+
+		final var ip = getLocalIpAddressFrom(local);
+
+		// Detect hostname and MAC only when they are not given in options. The MAC detection
+		// fails on interfaces without hardware address (e.g. loopback), so the --mac option must
+		// skip it.
+
+		final var hostname = optHostname != null
+			? optHostname
+			: getLocalHostname();
+
+		final var mac = optMacAddress != null
+			? optMacAddress
+			: getLocalMacAddressFrom(local);
+
+		return new LogSource(name, ip, mac, hostname);
+	}
+
+	/**
+	 * Get the local address of the TCP connection to the Log Receiver.
+	 *
+	 * @param remote the Log Receiver address
+	 * @return The local address of the connection.
+	 */
+	private static InetAddress getLocalAddressWithConnection(final InetSocketAddress remote) throws IOException {
 		try (final var socket = new Socket()) {
 
 			socket.connect(remote, LogReceiverConnection.CONNECT_TIMEOUT_MS);
 
 			final var local = socket.getLocalAddress();
-			final var ip = getLocalIpAddressFrom(local);
 
-			// Detect hostname and MAC only when they are not given in options. The MAC
-			// detection fails on interfaces without hardware address (e.g. loopback), so
-			// the --mac option must skip it.
+			return local;
+		}
+	}
 
-			final var hostname = optHostname != null
-				? optHostname
-				: getLocalHostname();
+	/**
+	 * Get the local address which the system uses to send data to the Log Receiver, without a
+	 * connection to it. The connect of the UDP socket only selects the network route and does not
+	 * send any data, so the Log Receiver does not have to be available.
+	 *
+	 * @param remote the Log Receiver address
+	 * @return The local address of the network route to the Log Receiver.
+	 */
+	private static InetAddress getLocalAddressWithoutConnection(final InetSocketAddress remote) throws IOException {
+		if (remote.isUnresolved()) {
+			throw new UnknownHostException(remote.getHostString());
+		}
 
-			final var mac = optMacAddress != null
-				? optMacAddress
-				: getLocalMacAddressFrom(local);
+		try (final var socket = new DatagramSocket()) {
 
-			return new LogSource(name, ip, mac, hostname);
+			socket.connect(remote);
+
+			final var local = socket.getLocalAddress();
+
+			return local;
 		}
 	}
 

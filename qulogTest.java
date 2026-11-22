@@ -1481,6 +1481,108 @@ public class qulogTest {
 	}
 
 	@Nested
+	class JournalDryRun {
+
+		@TempDir
+		Path tempDir;
+
+		/**
+		 * Run the journal command in the dry run with the given journal entries and options.
+		 *
+		 * @return The result of the journal command.
+		 */
+		Result dryRun(final String stdin, final int port, final String... options) throws Exception {
+
+			final var rulesFile = tempDir.resolve("rules.js");
+			Files.writeString(rulesFile, """
+				function filter() {
+				  return $LOG.MESSAGE == 'skipped' ? null : { application: 'App' };
+				}
+				""");
+
+			final var args = new ArrayList<String>(List.of(
+				"journal",
+				"-s", "Test",
+				"-h", "127.0.0.1",
+				"-p", Integer.toString(port),
+				"--mac", "AA:BB:CC:DD:EE:FF",
+				"-r", rulesFile.toString(),
+				"--dry-run"));
+
+			args.addAll(List.of(options));
+
+			final var result = executeWithStdin(stdin, args.toArray(String[]::new));
+
+			return result;
+		}
+
+		@Test
+		void test_framesArePrintedAndNotSent() throws Exception {
+
+			final var stdin = """
+				{"MESSAGE":"first","_PID":"1"}
+				{"MESSAGE":"skipped","_PID":"2"}
+				{"MESSAGE":"third","_PID":"3"}
+				""";
+
+			final var receiver = new LogReceiver();
+			final var result = dryRun(stdin, receiver.port());
+
+			receiver.close();
+
+			final var lines = result.out().lines().toList();
+			final var frames = receiver.frames();
+
+			assertThat(result.exitCode())
+				.isZero();
+			assertThat(lines)
+				.hasSize(2);
+			assertThat(lines.get(0))
+				.startsWith("<")
+				.endsWith("] first");
+			assertThat(lines.get(1))
+				.endsWith("] third");
+			assertThat(frames)
+				.isEmpty();
+		}
+
+		@Test
+		void test_logReceiverDoesNotHaveToBeAvailable() throws Exception {
+
+			final var stdin = """
+				{"MESSAGE":"hello"}
+				""";
+
+			final var port = LogReceiver.freePort();
+			final var result = dryRun(stdin, port);
+
+			assertThat(result.exitCode())
+				.isZero();
+			assertThat(result.out())
+				.endsWith("] hello\n");
+			assertThat(result.err())
+				.isEmpty();
+		}
+
+		@Test
+		void test_cursorFileIsNotChanged() throws Exception {
+
+			final var stdin = """
+				{"MESSAGE":"hello","__CURSOR":"s=abc;i=1"}
+				""";
+
+			final var cursorFile = tempDir.resolve("journal.cursor");
+			final var port = LogReceiver.freePort();
+			final var result = dryRun(stdin, port, "--cursor-file", cursorFile.toString());
+
+			assertThat(result.exitCode())
+				.isZero();
+			assertThat(cursorFile)
+				.doesNotExist();
+		}
+	}
+
+	@Nested
 	class JournalCursorFile {
 
 		static final Duration LONG_SAVE_INTERVAL = Duration.ofHours(1);
