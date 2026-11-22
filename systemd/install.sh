@@ -22,11 +22,16 @@ create_user() {
   fi
 }
 
-# install sdkman if not yet installed
+# install sdkman if not yet installed, download the installer to a file first, so it runs only
+# when the download is complete, and an HTTP error stops the installation (curl -f)
 
 install_sdkman() {
   if ! sudo -u qulog test -d "$SDK_DIR"; then
-    sudo -u qulog bash -c 'curl -s "https://get.sdkman.io" | bash'
+    local installer
+    installer=$(sudo -u qulog mktemp)
+    sudo -u qulog curl -fsSL --proto '=https' --tlsv1.2 -o "$installer" "https://get.sdkman.io"
+    sudo -u qulog bash "$installer"
+    sudo -u qulog rm -f "$installer"
   fi
 }
 
