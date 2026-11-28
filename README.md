@@ -131,9 +131,9 @@ Where:
 * `-a` is the application name to appear in QuLog Center.
 * `-n` is the process name.
 * `-c` is the category name to appear in QuLog Center.
-* `-t` (`--message-type`) is the optional type of the message, at most 32 ASCII characters (see
-  [Message Type](#message-type)). When it is not given, it is created from the application and
-  category names.
+* `-t` (`--message-type`) is the optional type of the message (the MSGID of RFC 5424), at
+  most 32 ASCII characters (see [Message Type](#message-type)). When it is not given, it is
+  created from the application and category names.
 
 ## Send Journal Logs Matching Criteria
 
@@ -384,8 +384,13 @@ message type are replaced with `_`, and the message type is cut to 32 characters
 The message type tells which kind of event the log entry is, for example a user login or a failed
 SSH login. QuLog Center uses it for the event flags (Event Flags in QuLog Center) and for the
 grouping by message. These work only when the same kind of event always has the same message type.
-`qulog` sends the message type in the `MSGID` header field, which RFC 5424 defines as the type of
-the message, and in the `message_id` parameter, which is the name that QuLog Center uses for it.
+
+The message type is the `MSGID` of RFC 5424. RFC 5424 says that the `MSGID` should
+identify the type of the message, for example `TCPIN` for all incoming TCP traffic of a firewall,
+so it is not a unique ID of one message. QuLog Center also calls it `message_id`. In `qulog`, it is
+called message type (`messageType` in the rules, `--message-type` in the `test` command), so that
+it is not mistaken for a unique ID. `qulog` sends it in the `MSGID` header field and in the
+`message_id` parameter.
 
 The default message type is enough in most cases. It is the same for all events with the same
 application and category, but it cannot tell apart different kinds of events in one category.

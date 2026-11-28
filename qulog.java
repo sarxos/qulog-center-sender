@@ -652,8 +652,11 @@ class qulog {
 
 		/**
 		 * Get the message type from the rules result, or the default message type of the application
-		 * and category. The same kind of event must have the same message type, because QuLog Center
-		 * uses it for the event flags and the grouping by message.
+		 * and category. The message type is the MSGID of RFC 5424, which identifies the
+		 * type of the message, and QuLog Center stores it as message_id. It has the name "type" in
+		 * the rules and the options, so that it is not mistaken for a unique ID of one message. The
+		 * same kind of event must have the same message type, because QuLog Center uses it for the
+		 * event flags and the grouping by message.
 		 *
 		 * @param result the rules result
 		 * @param application the log application
@@ -999,13 +1002,16 @@ class qulog {
 		@Option(
 			order = 14,
 			names = { "-t", "--message-type" },
-			paramLabel = "<id>",
+			paramLabel = "<type>",
 			description = """
 				Optional type of the message, at most 32 ASCII
-				characters. QuLog Center uses it for event flags
-				and to group the logs by message. When it is not
-				given, it is created from the application and the
-				category names.""")
+				characters. This is the MSGID from
+				RFC 5424, which identifies the type of message,
+				not one message, so it is called type here. Use
+				the same value for the same kind of event, since
+				QuLog Center uses it for event flags and to group
+				the logs by message. When it is not given, it is
+				created from the application and category names.""")
 		private String optMessageType;
 
 		@Parameters(index = "0", description = "Log message to send")
@@ -1037,8 +1043,8 @@ class qulog {
 		}
 
 		/**
-		 * Get the message type from the --message-type option, or the default message type of the
-		 * application and category when the option is not given.
+		 * Get the message type (the MSGID of RFC 5424) from the --message-type option, or the
+		 * default message type of the application and category when the option is not given.
 		 *
 		 * @param application the log application
 		 * @param category the log category
