@@ -718,7 +718,9 @@ class qulog {
 		private static Optional<String> getCategoryFromResult(final RulesResult result) {
 			return getMember(result, "category")
 				.or(() -> getMember(result, "cat"))
-				.or(() -> getMember(result, "c"));
+				.or(() -> getMember(result, "c"))
+				.map(String::trim)
+				.filter(not(String::isEmpty));
 		}
 
 		private LogLevel getLogLevel(final Map<String, Object> json, final RulesResult result) {

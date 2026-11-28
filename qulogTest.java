@@ -2058,61 +2058,67 @@ public class qulogTest {
 		}
 	}
 
+	/**
+	 * Send journal entries through the journal command to a local fake Log Receiver, with the given
+	 * rules 'filter' function body.
+	 *
+	 * @param dir the directory for the rules file
+	 * @param filterBody the body of the rules 'filter' function
+	 * @param stdin the journal entries, one per line
+	 * @param options the extra options of the journal command
+	 * @return The received syslog frames.
+	 */
+	static List<String> sendJournalEntries(final Path dir, final String filterBody, final String stdin, final String... options) throws Exception {
+
+		final var rulesFile = dir.resolve("rules.js");
+		Files.writeString(rulesFile, "function filter() { " + filterBody + " }");
+
+		final var receiver = new LogReceiver();
+		final var port = Integer.toString(receiver.port());
+		final var args = new ArrayList<String>(List.of(
+			"journal",
+			"-s", "Test",
+			"-h", "127.0.0.1",
+			"-p", port,
+			"--mac", "AA:BB:CC:DD:EE:FF",
+			"-r", rulesFile.toString()));
+
+		args.addAll(List.of(options));
+
+		final var result = executeWithStdin(stdin, args.toArray(String[]::new));
+
+		receiver.close();
+
+		assertThat(result.exitCode())
+			.isZero();
+
+		final var frames = receiver.frames();
+
+		return frames;
+	}
+
+	/**
+	 * @param frame the syslog frame
+	 * @param name the SD parameter name
+	 * @return The value of the SD parameter in the syslog frame.
+	 */
+	static String sdParam(final String frame, final String name) {
+
+		final var matcher = Pattern
+			.compile(" " + name + "=\"([^\"]*)\"")
+			.matcher(frame);
+
+		assertThat(matcher.find())
+			.isTrue();
+
+		return matcher.group(1);
+	}
+
 	@Nested
 	class ApplicationOrder {
 
 		@TempDir
 		Path tempDir;
-
-		/**
-		 * Send journal entries through the journal command to the local Log Receiver, with the
-		 * given rules 'filter' function body.
-		 *
-		 * @return The received syslog frames.
-		 */
-		List<String> sendJournalEntries(final String filterBody, final String stdin, final String... options) throws Exception {
-
-			final var rulesFile = tempDir.resolve("rules.js");
-			Files.writeString(rulesFile, "function filter() { " + filterBody + " }");
-
-			final var receiver = new LogReceiver();
-			final var port = Integer.toString(receiver.port());
-			final var args = new ArrayList<String>(List.of(
-				"journal",
-				"-s", "Test",
-				"-h", "127.0.0.1",
-				"-p", port,
-				"--mac", "AA:BB:CC:DD:EE:FF",
-				"-r", rulesFile.toString()));
-
-			args.addAll(List.of(options));
-
-			final var result = executeWithStdin(stdin, args.toArray(String[]::new));
-
-			receiver.close();
-
-			assertThat(result.exitCode())
-				.isZero();
-
-			final var frames = receiver.frames();
-
-			return frames;
-		}
-
-		/**
-		 * @return The value of the SD parameter in the syslog frame.
-		 */
-		String sdParam(final String frame, final String name) {
-
-			final var matcher = Pattern
-				.compile(" " + name + "=\"([^\"]*)\"")
-				.matcher(frame);
-
-			assertThat(matcher.find())
-				.isTrue();
-
-			return matcher.group(1);
-		}
 
 		@Test
 		void test_applicationOptionHasPrecedenceOverRulesAndJournal() throws Exception {
@@ -2131,7 +2137,7 @@ public class qulogTest {
 				}
 				""";
 
-			final var frames = sendJournalEntries(filterBody, stdin, "--application", "Option App");
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin, "--application", "Option App");
 			final var application = sdParam(frames.get(0), "application");
 
 			assertThat(application)
@@ -2155,7 +2161,7 @@ public class qulogTest {
 				}
 				""";
 
-			final var frames = sendJournalEntries(filterBody, stdin);
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
 			final var application = sdParam(frames.get(0), "application");
 
 			assertThat(application)
@@ -2179,7 +2185,7 @@ public class qulogTest {
 				}
 				""";
 
-			final var frames = sendJournalEntries(filterBody, stdin);
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
 			final var application = sdParam(frames.get(0), "application");
 
 			assertThat(application)
@@ -2202,7 +2208,7 @@ public class qulogTest {
 				}
 				""";
 
-			final var frames = sendJournalEntries(filterBody, stdin);
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
 			final var application = sdParam(frames.get(0), "application");
 
 			assertThat(application)
@@ -2225,7 +2231,7 @@ public class qulogTest {
 				}
 				""";
 
-			final var frames = sendJournalEntries(filterBody, stdin);
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
 			final var application = sdParam(frames.get(0), "application");
 
 			assertThat(application)
@@ -2247,7 +2253,7 @@ public class qulogTest {
 				}
 				""";
 
-			final var frames = sendJournalEntries(filterBody, stdin);
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
 			final var application = sdParam(frames.get(0), "application");
 
 			assertThat(application)
@@ -2274,13 +2280,137 @@ public class qulogTest {
 				{"MESSAGE":"other"}
 				""";
 
-			final var frames = sendJournalEntries(filterBody, stdin);
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
 			final var first = sdParam(frames.get(0), "application_id");
 			final var second = sdParam(frames.get(1), "application_id");
 			final var other = sdParam(frames.get(2), "application_id");
 
 			assertThat(first)
 				.startsWith("QLSA-")
+				.hasSizeLessThanOrEqualTo(32)
+				.isEqualTo(second)
+				.isNotEqualTo(other);
+		}
+	}
+
+	@Nested
+	class CategoryOrder {
+
+		@TempDir
+		Path tempDir;
+
+		@Test
+		void test_categoryOptionHasPrecedenceOverRules() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				  category: 'Rules Category',
+				};
+				""";
+
+			final var stdin = """
+				{"MESSAGE": "hello"}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin, "--category", "Option Category");
+			final var category = sdParam(frames.get(0), "category");
+
+			assertThat(category)
+				.isEqualTo("Option Category");
+		}
+
+		@Test
+		void test_rulesCategoryIsUsed() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				  category: 'Rules Category',
+				};
+				""";
+
+			final var stdin = """
+				{"MESSAGE": "hello"}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var category = sdParam(frames.get(0), "category");
+
+			assertThat(category)
+				.isEqualTo("Rules Category");
+		}
+
+		@Test
+		void test_generalEventsIsUsedWhenRulesHaveNoCategory() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				};
+				""";
+
+			final var stdin = """
+				{"MESSAGE": "hello"}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var category = sdParam(frames.get(0), "category");
+
+			assertThat(category)
+				.isEqualTo("General Events");
+		}
+
+		@Test
+		void test_emptyRulesCategoryIsIgnored() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				  category: '  ',
+				};
+				""";
+
+			final var stdin = """
+				{"MESSAGE": "hello"}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var category = sdParam(frames.get(0), "category");
+
+			assertThat(category)
+				.isEqualTo("General Events");
+		}
+
+		@Test
+		void test_categoryIdIsStableForCategoryName() throws Exception {
+
+			final var filterBody = """
+				if ($LOG.MESSAGE == 'other') {
+				  return {
+				    application: 'App',
+				    category: 'Other Category',
+				  };
+				}
+				return {
+				  application: 'App',
+				  category: 'Category',
+				};
+				""";
+
+			final var stdin = """
+				{"MESSAGE": "first"}
+				{"MESSAGE": "second"}
+				{"MESSAGE": "other"}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var first = sdParam(frames.get(0), "category_id");
+			final var second = sdParam(frames.get(1), "category_id");
+			final var other = sdParam(frames.get(2), "category_id");
+
+			assertThat(first)
+				.startsWith("QLSC-")
 				.hasSizeLessThanOrEqualTo(32)
 				.isEqualTo(second)
 				.isNotEqualTo(other);
