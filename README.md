@@ -366,6 +366,9 @@ Log level extraction precedence:
     * `6`, `7` → `INFO` or, if not present
 5. The log level is set to `INFO`.
 
+The log level from `filter()` is one of `INFO`, `WARNING` or `ERROR`, in any letter case. A blank
+level is ignored. An unknown level is ignored too, and `qulog` prints a warning.
+
 Message extraction precedence:
 1. From `object` returned by `filter()` function or, if not present or empty
 2. From `MESSAGE` property in journal record or, if not present

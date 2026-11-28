@@ -3116,6 +3116,88 @@ public class qulogTest {
 		}
 
 		@Test
+		void test_blankRulesLevelIsIgnored() throws Exception {
+
+			final var rules = """
+				function filter() {
+				  return {
+				    application: 'App',
+				    level: '  ',
+				  };
+				}
+				""";
+
+			final var entry = """
+				{"MESSAGE":"hello","PRIORITY":"4"}""";
+			final var frame = sendJournalEntry(rules, entry);
+
+			assertThat(frame)
+				.startsWith("<12>1 ");
+		}
+
+		@Test
+		void test_unknownRulesLevelIsIgnoredWithWarning() throws Exception {
+
+			final var rulesFile = tempDir.resolve("rules.js");
+			Files.writeString(rulesFile, """
+				function filter() {
+				  return {
+				    application: 'App',
+				    level: 'critical',
+				  };
+				}
+				""");
+
+			final var stdin = """
+				{"MESSAGE":"hello","PRIORITY":"4"}
+				""";
+
+			final var receiver = new LogReceiver();
+			final var port = Integer.toString(receiver.port());
+			final var result = executeWithStdin(stdin,
+				"journal",
+				"-s", "Test",
+				"-h", "127.0.0.1",
+				"-p", port,
+				"--mac", "AA:BB:CC:DD:EE:FF",
+				"-r", rulesFile.toString());
+
+			receiver.close();
+
+			final var frames = receiver.frames();
+			final var frame = frames.get(0);
+
+			assertThat(result.exitCode())
+				.isZero();
+			assertThat(result.err())
+				.contains("Unknown log level 'critical'");
+			assertThat(frames)
+				.hasSize(1);
+			assertThat(frame)
+				.startsWith("<12>1 ");
+		}
+
+		@Test
+		void test_rulesLevelIsCaseInsensitive() throws Exception {
+
+			final var rules = """
+				function filter() {
+				  return {
+				    application: 'App',
+				    level: ' Warning ',
+				  };
+				}
+				""";
+
+			final var entry = """
+				{"MESSAGE":"hello","PRIORITY":"3"}""";
+			final var frame = sendJournalEntry(rules, entry);
+
+			assertThat(frame)
+				.startsWith("<12>1 ");
+		}
+
+		@Test
 		void test_infoIsUsedWhenThereIsNoOtherLevel() throws Exception {
 
 			final var entry = """

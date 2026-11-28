@@ -738,13 +738,29 @@ class qulog {
 				.orElse(LogLevel.INFO);
 		}
 
-		private static Optional<LogLevel> getLogLevelFromResult(final RulesResult result) {
-			return getMember(result, "level")
+		/**
+		 * Get the log level from the rules result. A blank level is ignored, the same as a missing
+		 * one. An unknown level is a mistake in the rules, but it must not drop the journal entry,
+		 * so it is ignored too, with a warning.
+		 *
+		 * @param result the rules result
+		 * @return The log level, or empty when the rules give no valid level.
+		 */
+		private Optional<LogLevel> getLogLevelFromResult(final RulesResult result) {
+
+			final var name = getMember(result, "level")
 				.or(() -> getMember(result, "lvl"))
 				.or(() -> getMember(result, "l"))
 				.map(String::trim)
-				.map(String::toUpperCase)
-				.map(LogLevel::valueOf);
+				.filter(not(String::isEmpty));
+
+			final var level = name.flatMap(LogLevel::fromName);
+
+			if (name.isPresent() && level.isEmpty()) {
+				parent.warn(this, "Unknown log level '" + name.get() + "' in rules result, the journal priority is used");
+			}
+
+			return level;
 		}
 
 		private static Optional<LogLevel> getLogLevelFromJournalPriority(final Map<String, Object> json) {
@@ -1720,6 +1736,19 @@ enum LogLevel {
 		final var fac = facility.code;
 		final var sev = severity.code;
 		this.pri = fac * 8 + sev;
+	}
+
+	/**
+	 * Find the log level by its name, case insensitive.
+	 *
+	 * @param name the log level name, e.g. "warning"
+	 * @return The log level, or empty when there is no level with this name.
+	 */
+	static Optional<LogLevel> fromName(final String name) {
+		return Arrays
+			.stream(values())
+			.filter(level -> level.name().equalsIgnoreCase(name))
+			.findFirst();
 	}
 }
 
