@@ -692,7 +692,9 @@ class qulog {
 		private static Optional<String> getApplicationFromResult(final RulesResult result) {
 			return getMember(result, "application")
 				.or(() -> getMember(result, "app"))
-				.or(() -> getMember(result, "a"));
+				.or(() -> getMember(result, "a"))
+				.map(String::trim)
+				.filter(not(String::isEmpty));
 		}
 
 		private static Optional<String> getApplicationFromJournalSyslogIdentifier(final Map<String, Object> json) {

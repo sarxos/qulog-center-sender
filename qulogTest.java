@@ -41,6 +41,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -2054,6 +2055,235 @@ public class qulogTest {
 				.isZero();
 			assertThat(messageType)
 				.isEqualTo("backup-done");
+		}
+	}
+
+	@Nested
+	class ApplicationOrder {
+
+		@TempDir
+		Path tempDir;
+
+		/**
+		 * Send journal entries through the journal command to the local Log Receiver, with the
+		 * given rules 'filter' function body.
+		 *
+		 * @return The received syslog frames.
+		 */
+		List<String> sendJournalEntries(final String filterBody, final String stdin, final String... options) throws Exception {
+
+			final var rulesFile = tempDir.resolve("rules.js");
+			Files.writeString(rulesFile, "function filter() { " + filterBody + " }");
+
+			final var receiver = new LogReceiver();
+			final var port = Integer.toString(receiver.port());
+			final var args = new ArrayList<String>(List.of(
+				"journal",
+				"-s", "Test",
+				"-h", "127.0.0.1",
+				"-p", port,
+				"--mac", "AA:BB:CC:DD:EE:FF",
+				"-r", rulesFile.toString()));
+
+			args.addAll(List.of(options));
+
+			final var result = executeWithStdin(stdin, args.toArray(String[]::new));
+
+			receiver.close();
+
+			assertThat(result.exitCode())
+				.isZero();
+
+			final var frames = receiver.frames();
+
+			return frames;
+		}
+
+		/**
+		 * @return The value of the SD parameter in the syslog frame.
+		 */
+		String sdParam(final String frame, final String name) {
+
+			final var matcher = Pattern
+				.compile(" " + name + "=\"([^\"]*)\"")
+				.matcher(frame);
+
+			assertThat(matcher.find())
+				.isTrue();
+
+			return matcher.group(1);
+		}
+
+		@Test
+		void test_applicationOptionHasPrecedenceOverRulesAndJournal() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'Rules App',
+				};
+				""";
+
+			final var stdin = """
+				{\
+				  "MESSAGE": "hello",\
+				  "SYSLOG_IDENTIFIER": "ident",\
+				  "_COMM": "comm"\
+				}
+				""";
+
+			final var frames = sendJournalEntries(filterBody, stdin, "--application", "Option App");
+			final var application = sdParam(frames.get(0), "application");
+
+			assertThat(application)
+				.isEqualTo("Option App");
+		}
+
+		@Test
+		void test_rulesApplicationHasPrecedenceOverJournal() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'Rules App',
+				};
+				""";
+
+			final var stdin = """
+				{\
+				  "MESSAGE": "hello",\
+				  "SYSLOG_IDENTIFIER": "ident",\
+				  "_COMM": "comm"\
+				}
+				""";
+
+			final var frames = sendJournalEntries(filterBody, stdin);
+			final var application = sdParam(frames.get(0), "application");
+
+			assertThat(application)
+				.isEqualTo("Rules App");
+		}
+
+		@Test
+		void test_syslogIdentifierIsUsedWhenRulesHaveNoApplication() throws Exception {
+
+			final var filterBody = """
+				return {
+				  category: 'Cat',
+				};
+				""";
+
+			final var stdin = """
+				{\
+				  "MESSAGE": "hello",\
+				  "SYSLOG_IDENTIFIER": "ident",\
+				  "_COMM": "comm"\
+				}
+				""";
+
+			final var frames = sendJournalEntries(filterBody, stdin);
+			final var application = sdParam(frames.get(0), "application");
+
+			assertThat(application)
+				.isEqualTo("ident");
+		}
+
+		@Test
+		void test_emptyRulesApplicationIsIgnored() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: '  ',
+				};
+				""";
+
+			final var stdin = """
+				{\
+				  "MESSAGE": "hello",\
+				  "SYSLOG_IDENTIFIER": "ident"\
+				}
+				""";
+
+			final var frames = sendJournalEntries(filterBody, stdin);
+			final var application = sdParam(frames.get(0), "application");
+
+			assertThat(application)
+				.isEqualTo("ident");
+		}
+
+		@Test
+		void test_commIsUsedWhenThereIsNoSyslogIdentifier() throws Exception {
+
+			final var filterBody = """
+				return {
+				  category: 'Cat',
+				};
+				""";
+
+			final var stdin = """
+				{\
+				  "MESSAGE": "hello",\
+				  "_COMM": "comm"\
+				}
+				""";
+
+			final var frames = sendJournalEntries(filterBody, stdin);
+			final var application = sdParam(frames.get(0), "application");
+
+			assertThat(application)
+				.isEqualTo("comm");
+		}
+
+		@Test
+		void test_unknownIsUsedWhenThereIsNoOtherApplication() throws Exception {
+
+			final var filterBody = """
+				return {
+				  category: 'Cat',
+				};
+				""";
+
+			final var stdin = """
+				{\
+				  "MESSAGE": "hello"\
+				}
+				""";
+
+			final var frames = sendJournalEntries(filterBody, stdin);
+			final var application = sdParam(frames.get(0), "application");
+
+			assertThat(application)
+				.isEqualTo("Unknown");
+		}
+
+		@Test
+		void test_applicationIdIsStableForApplicationName() throws Exception {
+
+			final var filterBody = """
+				if ($LOG.MESSAGE == 'other') {
+				  return {
+				    application: 'Other App',
+				  };
+				}
+				return {
+				  application: 'App',
+				};
+				""";
+
+			final var stdin = """
+				{"MESSAGE":"first"}
+				{"MESSAGE":"second"}
+				{"MESSAGE":"other"}
+				""";
+
+			final var frames = sendJournalEntries(filterBody, stdin);
+			final var first = sdParam(frames.get(0), "application_id");
+			final var second = sdParam(frames.get(1), "application_id");
+			final var other = sdParam(frames.get(2), "application_id");
+
+			assertThat(first)
+				.startsWith("QLSA-")
+				.hasSizeLessThanOrEqualTo(32)
+				.isEqualTo(second)
+				.isNotEqualTo(other);
 		}
 	}
 
