@@ -2418,6 +2418,269 @@ public class qulogTest {
 	}
 
 	@Nested
+	class UserOrder {
+
+		@TempDir
+		Path tempDir;
+
+		@Test
+		void test_userOptionHasPrecedenceOverRulesAndJournal() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				  user: 'rules-user',
+				};
+				""";
+
+			final var stdin = """
+				{\
+				  "MESSAGE": "hello",\
+				  "USER_ID": "journal-user",\
+				  "_UID": "0"\
+				}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin, "--user", "option-user");
+			final var user = sdParam(frames.get(0), "user");
+
+			assertThat(user)
+				.isEqualTo("option-user");
+		}
+
+		@Test
+		void test_rulesUserHasPrecedenceOverJournal() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				  user: 'rules-user',
+				};
+				""";
+
+			final var stdin = """
+				{\
+				  "MESSAGE": "hello",\
+				  "USER_ID": "journal-user",\
+				  "_UID": "0"\
+				}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var user = sdParam(frames.get(0), "user");
+
+			assertThat(user)
+				.isEqualTo("rules-user");
+		}
+
+		@Test
+		void test_userIdIsUsedWhenRulesHaveNoUser() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				};
+				""";
+
+			final var stdin = """
+				{\
+				  "MESSAGE": "hello",\
+				  "USER_ID": "journal-user",\
+				  "_UID": "0"\
+				}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var user = sdParam(frames.get(0), "user");
+
+			assertThat(user)
+				.isEqualTo("journal-user");
+		}
+
+		@Test
+		void test_emptyRulesUserIsIgnored() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				  user: '  ',
+				};
+				""";
+
+			final var stdin = """
+				{\
+				  "MESSAGE": "hello",\
+				  "USER_ID": "journal-user"\
+				}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var user = sdParam(frames.get(0), "user");
+
+			assertThat(user)
+				.isEqualTo("journal-user");
+		}
+
+		@Test
+		void test_uidIsConvertedToUserNameWhenThereIsNoUserId() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				};
+				""";
+
+			final var stdin = """
+				{\
+				  "MESSAGE": "hello",\
+				  "_UID": "0"\
+				}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var user = sdParam(frames.get(0), "user");
+
+			assertThat(user)
+				.isEqualTo("root");
+		}
+
+		@Test
+		void test_unknownIsUsedWhenUidIsBlank() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				};
+				""";
+
+			final var stdin = """
+				{\
+				  "MESSAGE": "hello",\
+				  "_UID": "  "\
+				}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var user = sdParam(frames.get(0), "user");
+
+			assertThat(user)
+				.isEqualTo("unknown");
+		}
+
+		@Test
+		void test_unknownIsUsedWhenUidIsNotNumber() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				};
+				""";
+
+			final var stdin = """
+				{\
+				  "MESSAGE": "hello",\
+				  "_UID": "abc"\
+				}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var user = sdParam(frames.get(0), "user");
+
+			assertThat(user)
+				.isEqualTo("unknown");
+		}
+
+		@Test
+		void test_spacesAroundUidAreIgnored() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				};
+				""";
+
+			final var stdin = """
+				{\
+				  "MESSAGE": "hello",\
+				  "_UID": " 0 "\
+				}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var user = sdParam(frames.get(0), "user");
+
+			assertThat(user)
+				.isEqualTo("root");
+		}
+
+		@Test
+		void test_unknownIsUsedWhenUidIsTooLarge() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				};
+				""";
+
+			final var stdin = """
+				{\
+				  "MESSAGE": "hello",\
+				  "_UID": "99999999999999999999"\
+				}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var user = sdParam(frames.get(0), "user");
+
+			assertThat(user)
+				.isEqualTo("unknown");
+		}
+
+		@Test
+		void test_unknownIsUsedWhenUidDoesNotExist() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				};
+				""";
+
+			final var stdin = """
+				{\
+				  "MESSAGE": "hello",\
+				  "_UID": "2147480000"\
+				}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var user = sdParam(frames.get(0), "user");
+
+			assertThat(user)
+				.isEqualTo("unknown");
+		}
+
+		@Test
+		void test_unknownIsUsedWhenThereIsNoOtherUser() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				};
+				""";
+
+			final var stdin = """
+				{"MESSAGE": "hello"}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var user = sdParam(frames.get(0), "user");
+
+			assertThat(user)
+				.isEqualTo("unknown");
+		}
+	}
+
+	@Nested
 	class LogLevelOrder {
 
 		static final String RULES_WITH_LEVEL = """

@@ -651,8 +651,8 @@ class qulog {
 		}
 
 		/**
-		 * Get the message type from the rules result, or the default message type of the application
-		 * and category. The message type is the MSGID of RFC 5424, which identifies the
+		 * Get the message type from the rules result, or the default message type of the
+		 * application and category. The message type is the MSGID of RFC 5424, which identifies the
 		 * type of the message, and QuLog Center stores it as message_id. It has the name "type" in
 		 * the rules and the options, so that it is not mistaken for a unique ID of one message. The
 		 * same kind of event must have the same message type, because QuLog Center uses it for the
@@ -934,7 +934,9 @@ class qulog {
 		private static Optional<String> getUserNameFromResult(final RulesResult result) {
 			return getMember(result, "user")
 				.or(() -> getMember(result, "usr"))
-				.or(() -> getMember(result, "u"));
+				.or(() -> getMember(result, "u"))
+				.map(String::trim)
+				.filter(not(String::isEmpty));
 		}
 
 		private static Optional<String> getUserNameFromUserId(final Map<String, Object> json) {
@@ -943,12 +945,30 @@ class qulog {
 				.map(Object::toString);
 		}
 
+		/**
+		 * Get the user name of the _UID field. The value is used only when it is a number, so a
+		 * damaged value does not stop the processing of the journal entry. Linux user IDs can be
+		 * larger than the int range, so they are read as long.
+		 */
 		private static Optional<String> getUserNameFromUid(final Map<String, Object> json) {
 			return Optional
 				.ofNullable(json.get("_UID"))
 				.map(Object::toString)
-				.map(Integer::parseInt)
+				.map(String::trim)
+				.filter(journal::isValidUserId)
+				.map(Long::parseLong)
 				.map(USER_ID_MAPPER::getUserName);
+		}
+
+		/**
+		 * Check that the user ID is a number which can be read as long. Linux user IDs are not
+		 * negative and can be larger than the int range, so at most 18 digits are accepted.
+		 *
+		 * @param uid the user ID from the journal entry
+		 * @return True when the user ID is a valid number.
+		 */
+		static boolean isValidUserId(final String uid) {
+			return uid.matches("\\d{1,18}");
 		}
 	}
 
@@ -1064,28 +1084,49 @@ class qulog {
 
 	static class UserIdMapper {
 
-		private final Map<Integer, String> uidToUserMap = new HashMap<>();
+		private final Map<Long, String> uidToUserMap = new HashMap<>();
 
-		public String getUserName(final int uid) {
+		public String getUserName(final long uid) {
 			return uidToUserMap.computeIfAbsent(uid, this::lookupUserName);
 		}
 
-		private String lookupUserName(final int uid) {
+		/**
+		 * Get the user name of the user ID with the 'id -un' command. The error output of the
+		 * command is discarded, so an error message is never used as the user name. When the user
+		 * does not exist, or the command cannot run, the user name is "unknown".
+		 */
+		private String lookupUserName(final long uid) {
 
-			// Run process 'id -un {user-id}' to get user name by ID.
-
-			final var pb = new ProcessBuilder("id", "-un", Integer.toString(uid));
-			pb.redirectErrorStream(true);
+			final var pb = new ProcessBuilder("id", "-un", Long.toString(uid))
+				.redirectError(ProcessBuilder.Redirect.DISCARD);
 
 			try {
+
 				final var process = pb.start();
-				try (final var reader = reader(process.getInputStream())) {
-					final var line = reader.readLine();
-					process.waitFor();
-					return line != null ? line.trim() : "unknown";
+				final var line = readFirstLine(process);
+				final var exitCode = process.waitFor();
+
+				if (exitCode != 0 || line == null || line.isBlank()) {
+					return "unknown"; // the user does not exist
 				}
-			} catch (IOException | InterruptedException e) {
-				return "unknown";
+
+				return line.trim();
+
+			} catch (IOException e) {
+				return "unknown"; // the id command cannot run
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+				return "unknown"; // stopped while waiting for the id command
+			}
+		}
+
+		/**
+		 * @param process the started process
+		 * @return The first line of the process output, or null when the output is empty.
+		 */
+		private static String readFirstLine(final Process process) throws IOException {
+			try (final var reader = reader(process.getInputStream())) {
+				return reader.readLine();
 			}
 		}
 	}
@@ -1453,9 +1494,9 @@ record LogEntry(
 
 	/**
 	 * Maximum length of the message type. It is sent in the MSGID header field, which RFC 5424
-	 * section 6.2.7 defines as the type of the message, with at most 32 characters (MSGID = NILVALUE /
-	 * 1*32PRINTUSASCII), and in the message_id SD parameter, which QuLog Center stores in a column
-	 * with 32 ASCII characters.
+	 * section 6.2.7 defines as the type of the message, with at most 32 characters (MSGID =
+	 * NILVALUE / 1*32PRINTUSASCII), and in the message_id SD parameter, which QuLog Center stores
+	 * in a column with 32 ASCII characters.
 	 */
 	static final int MAX_MESSAGE_TYPE_LENGTH = 32;
 
@@ -1560,8 +1601,8 @@ record LogEntry(
 	}
 
 	/**
-	 * Create the message type of the application and category, which is the same for all events with
-	 * this application and category, in the same form as the application and category IDs.
+	 * Create the message type of the application and category, which is the same for all events
+	 * with this application and category, in the same form as the application and category IDs.
 	 *
 	 * @param application the log application
 	 * @param category the log category
