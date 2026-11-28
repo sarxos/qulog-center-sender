@@ -345,6 +345,17 @@ public class qulogTest {
 		}
 
 		@Test
+		void test_emptyMessageIsSentWithoutSpace() {
+
+			final var datetime = OffsetDateTime.of(2025, 7, 1, 11, 22, 33, 0, ZoneOffset.ofHours(2));
+			final var entry = newLogEntry(datetime, "QLSM-test", "");
+			final var frame = entry.toString();
+
+			assertThat(frame)
+				.endsWith("client_agent=\"\"]\n");
+		}
+
+		@Test
 		void test_messageTypeHasAtMost32Characters() {
 
 			final var messageType = LogEntry.toMessageType("user login ąę 0123456789012345678901234567890");
@@ -2677,6 +2688,189 @@ public class qulogTest {
 
 			assertThat(user)
 				.isEqualTo("unknown");
+		}
+	}
+
+	@Nested
+	class MessageOrder {
+
+		@TempDir
+		Path tempDir;
+
+		/**
+		 * @param frame the syslog frame
+		 * @return The message of the syslog frame, which is after the structured data.
+		 */
+		String frameMessage(final String frame) {
+
+			final var start = frame.indexOf("] ") + 2;
+			final var message = frame
+				.substring(start)
+				.stripTrailing();
+
+			return message;
+		}
+
+		@Test
+		void test_rulesMessageHasPrecedenceOverJournal() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				  message: 'rules message',
+				};
+				""";
+
+			final var stdin = """
+				{"MESSAGE": "journal message"}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var message = frameMessage(frames.get(0));
+
+			assertThat(message)
+				.isEqualTo("rules message");
+		}
+
+		@Test
+		void test_journalMessageIsUsedWhenRulesHaveNoMessage() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				};
+				""";
+
+			final var stdin = """
+				{"MESSAGE": "journal message"}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var message = frameMessage(frames.get(0));
+
+			assertThat(message)
+				.isEqualTo("journal message");
+		}
+
+		@Test
+		void test_emptyRulesMessageIsIgnored() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				  message: '  ',
+				};
+				""";
+
+			final var stdin = """
+				{"MESSAGE": "journal message"}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var message = frameMessage(frames.get(0));
+
+			assertThat(message)
+				.isEqualTo("journal message");
+		}
+
+		@Test
+		void test_messagesAreTrimmed() throws Exception {
+
+			final var filterBody = """
+				if ($LOG.MESSAGE.includes('rules')) {
+				  return {
+				    application: 'App',
+				    message: '  rules message  ',
+				  };
+				}
+				return {
+				  application: 'App',
+				};
+				""";
+
+			final var stdin = """
+				{"MESSAGE": "  journal message  "}
+				{"MESSAGE": "rules"}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var journalMessage = frameMessage(frames.get(0));
+			final var rulesMessage = frameMessage(frames.get(1));
+
+			assertThat(journalMessage)
+				.isEqualTo("journal message");
+			assertThat(rulesMessage)
+				.isEqualTo("rules message");
+		}
+
+		@Test
+		void test_blankMessageIsSentAsEmptyMessage() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				};
+				""";
+
+			final var stdin = """
+				{"MESSAGE": ""}
+				{"MESSAGE": "   "}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var emptyFrame = frames.get(0);
+			final var blankFrame = frames.get(1);
+
+			assertThat(emptyFrame)
+				.endsWith("]\n");
+			assertThat(blankFrame)
+				.endsWith("]\n");
+		}
+
+		@Test
+		void test_rulesMessageIsUsedForEmptyJournalMessage() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				  message: 'rules message',
+				};
+				""";
+
+			final var stdin = """
+				{"MESSAGE": ""}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var message = frameMessage(frames.get(0));
+
+			assertThat(message)
+				.isEqualTo("rules message");
+		}
+
+		@Test
+		void test_entryWithoutMessageIsSkipped() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				  message: 'rules message',
+				};
+				""";
+
+			final var stdin = """
+				{"_PID": "1"}
+				{"MESSAGE": null, "_PID": "2"}
+				{"MESSAGE": "journal message", "_PID": "3"}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var processId = frames.get(0).split(" ")[4];
+
+			assertThat(frames)
+				.hasSize(1);
+			assertThat(processId)
+				.isEqualTo("3");
 		}
 	}
 

@@ -641,6 +641,14 @@ class qulog {
 			}
 		}
 
+		/**
+		 * Get the message from the rules result, or the message of the journal entry when the rules
+		 * give no message. The message can be empty, which RFC 5424 allows.
+		 *
+		 * @param journalMessage the trimmed message of the journal entry
+		 * @param result the rules result
+		 * @return The trimmed message.
+		 */
 		private static String getMessage(final String journalMessage, final RulesResult result) {
 			return getMember(result, "message")
 				.or(() -> getMember(result, "msg"))
@@ -1546,8 +1554,14 @@ record LogEntry(
 			.add(toHeaderField(processName, MAX_APP_NAME_LENGTH))
 			.add(Long.toString(processId))
 			.add(messageType)
-			.add(sd.toString())
-			.add(toSingleLine(message));
+			.add(sd.toString());
+
+		// RFC 5424 makes the message optional (HEADER SP STRUCTURED-DATA [SP MSG]), so an empty
+		// message is sent without the space before it.
+
+		if (!message.isEmpty()) {
+			frame.add(toSingleLine(message));
+		}
 
 		return frame.toString();
 	}

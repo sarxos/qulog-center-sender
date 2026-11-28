@@ -367,9 +367,12 @@ Log level extraction precedence:
 5. The log level is set to `INFO`.
 
 Message extraction precedence:
-1. From `object` returned by `filter()` function or, if not present
+1. From `object` returned by `filter()` function or, if not present or empty
 2. From `MESSAGE` property in journal record or, if not present
 3. The record is discarded (not sent to QuLog Center).
+
+The message is trimmed. When it is empty, the log entry is sent with an empty message, which
+RFC 5424 allows.
 
 Message type extraction precedence:
 1. From `messageType` (or `typ`, `t`) property in `object` returned by `filter()` function or, if not present
