@@ -2125,6 +2125,20 @@ public class qulogTest {
 		return matcher.group(1);
 	}
 
+	/**
+	 * @param frame the syslog frame
+	 * @return The message of the syslog frame, which is after the structured data.
+	 */
+	static String frameMessage(final String frame) {
+
+		final var start = frame.indexOf("] ") + 2;
+		final var message = frame
+			.substring(start)
+			.stripTrailing();
+
+		return message;
+	}
+
 	@Nested
 	class ApplicationOrder {
 
@@ -2697,20 +2711,6 @@ public class qulogTest {
 		@TempDir
 		Path tempDir;
 
-		/**
-		 * @param frame the syslog frame
-		 * @return The message of the syslog frame, which is after the structured data.
-		 */
-		String frameMessage(final String frame) {
-
-			final var start = frame.indexOf("] ") + 2;
-			final var message = frame
-				.substring(start)
-				.stripTrailing();
-
-			return message;
-		}
-
 		@Test
 		void test_rulesMessageHasPrecedenceOverJournal() throws Exception {
 
@@ -2871,6 +2871,160 @@ public class qulogTest {
 				.hasSize(1);
 			assertThat(processId)
 				.isEqualTo("3");
+		}
+	}
+
+	@Nested
+	class RulesShortcuts {
+
+		@TempDir
+		Path tempDir;
+
+		static final String ENTRY = """
+			{"MESSAGE": "journal message", "PRIORITY": "6"}
+			""";
+
+		@Test
+		void test_threeLetterShortcutsAreUsed() throws Exception {
+
+			final var filterBody = """
+				return {
+				  app: 'Short App',
+				  cat: 'Short Category',
+				  msg: 'short message',
+				  lvl: 'error',
+				  usr: 'short-user',
+				};
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, ENTRY);
+			final var frame = frames.get(0);
+			final var application = sdParam(frame, "application");
+			final var category = sdParam(frame, "category");
+			final var user = sdParam(frame, "user");
+			final var message = frameMessage(frame);
+
+			assertThat(frame)
+				.startsWith("<11>1 ");
+			assertThat(application)
+				.isEqualTo("Short App");
+			assertThat(category)
+				.isEqualTo("Short Category");
+			assertThat(user)
+				.isEqualTo("short-user");
+			assertThat(message)
+				.isEqualTo("short message");
+		}
+
+		@Test
+		void test_oneLetterShortcutsAreUsed() throws Exception {
+
+			final var filterBody = """
+				return {
+				  a: 'Letter App',
+				  c: 'Letter Category',
+				  m: 'letter message',
+				  l: 'warning',
+				  u: 'letter-user',
+				};
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, ENTRY);
+			final var frame = frames.get(0);
+			final var application = sdParam(frame, "application");
+			final var category = sdParam(frame, "category");
+			final var user = sdParam(frame, "user");
+			final var message = frameMessage(frame);
+
+			assertThat(frame)
+				.startsWith("<12>1 ");
+			assertThat(application)
+				.isEqualTo("Letter App");
+			assertThat(category)
+				.isEqualTo("Letter Category");
+			assertThat(user)
+				.isEqualTo("letter-user");
+			assertThat(message)
+				.isEqualTo("letter message");
+		}
+
+		@Test
+		void test_fullNamesHavePrecedenceOverShortcuts() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'Full App',
+				  app: 'Short App',
+				  a: 'Letter App',
+				  category: 'Full Category',
+				  cat: 'Short Category',
+				  c: 'Letter Category',
+				  message: 'full message',
+				  msg: 'short message',
+				  m: 'letter message',
+				  level: 'error',
+				  lvl: 'warning',
+				  l: 'info',
+				  user: 'full-user',
+				  usr: 'short-user',
+				  u: 'letter-user',
+				};
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, ENTRY);
+			final var frame = frames.get(0);
+			final var application = sdParam(frame, "application");
+			final var category = sdParam(frame, "category");
+			final var user = sdParam(frame, "user");
+			final var message = frameMessage(frame);
+
+			assertThat(frame)
+				.startsWith("<11>1 ");
+			assertThat(application)
+				.isEqualTo("Full App");
+			assertThat(category)
+				.isEqualTo("Full Category");
+			assertThat(user)
+				.isEqualTo("full-user");
+			assertThat(message)
+				.isEqualTo("full message");
+		}
+
+		@Test
+		void test_threeLetterShortcutsHavePrecedenceOverOneLetterShortcuts() throws Exception {
+
+			final var filterBody = """
+				return {
+				  app: 'Short App',
+				  a: 'Letter App',
+				  cat: 'Short Category',
+				  c: 'Letter Category',
+				  msg: 'short message',
+				  m: 'letter message',
+				  lvl: 'error',
+				  l: 'info',
+				  usr: 'short-user',
+				  u: 'letter-user',
+				};
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, ENTRY);
+			final var frame = frames.get(0);
+			final var application = sdParam(frame, "application");
+			final var category = sdParam(frame, "category");
+			final var user = sdParam(frame, "user");
+			final var message = frameMessage(frame);
+
+			assertThat(frame)
+				.startsWith("<11>1 ");
+			assertThat(application)
+				.isEqualTo("Short App");
+			assertThat(category)
+				.isEqualTo("Short Category");
+			assertThat(user)
+				.isEqualTo("short-user");
+			assertThat(message)
+				.isEqualTo("short message");
 		}
 	}
 
