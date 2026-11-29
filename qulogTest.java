@@ -14,15 +14,19 @@ import static java.time.temporal.ChronoUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.entry;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -32,9 +36,11 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -3920,6 +3926,88 @@ public class qulogTest {
 						.isEqualTo("cursor-2");
 				}
 			}
+		}
+	}
+
+	@Nested
+	class RealMacAddress {
+
+		/**
+		 * Find an address of a real network interface of this machine, which is up and has a
+		 * hardware address, e.g. eth0 or wlan0.
+		 *
+		 * @return The address, or empty when there is no such interface (e.g. in a container
+		 *         without network).
+		 */
+		Optional<InetAddress> findRealInterfaceAddress() throws SocketException {
+			return NetworkInterface
+				.networkInterfaces()
+				.filter(RealMacAddress::isRealInterface)
+				.flatMap(NetworkInterface::inetAddresses)
+				.findFirst();
+		}
+
+		static boolean isRealInterface(final NetworkInterface iface) {
+			try {
+				final var mac = iface.getHardwareAddress();
+				return iface.isUp() && !iface.isLoopback() && mac != null && mac.length == 6;
+			} catch (SocketException e) {
+				return false; // the interface cannot be used in the test
+			}
+		}
+
+		@Test
+		void test_macAddressIsReadFromRealInterface() throws Exception {
+
+			final var found = findRealInterfaceAddress();
+
+			assumeTrue(found.isPresent(), "No real network interface with MAC address");
+
+			final var address = found.get();
+			final var iface = NetworkInterface.getByInetAddress(address);
+			final var bytes = iface.getHardwareAddress();
+			final var expected = HexFormat
+				.ofDelimiter(":")
+				.withUpperCase()
+				.formatHex(bytes);
+			final var mac = qulog.getLocalMacAddressFrom(address);
+
+			assertThat(mac)
+				.isEqualTo(expected)
+				.matches("([0-9A-F]{2}:){5}[0-9A-F]{2}");
+		}
+
+		@Test
+		void test_loopbackHasNoMacAddress() {
+
+			final var loopback = getLoopbackAddress();
+			final var thrown = catchThrowable(() -> qulog.getLocalMacAddressFrom(loopback));
+
+			assertThat(thrown)
+				.isInstanceOf(MacAddressDetectionException.class)
+				.hasMessageContaining(loopback.getHostAddress())
+				.hasMessageContaining("--mac");
+		}
+
+		@Test
+		void test_addressOfNoInterfaceHasNoMacAddress() throws Exception {
+
+			final var address = InetAddress.getByName("192.0.2.10");
+			final var thrown = catchThrowable(() -> qulog.getLocalMacAddressFrom(address));
+
+			assertThat(thrown)
+				.isInstanceOf(MacAddressDetectionException.class)
+				.hasMessageContaining("192.0.2.10");
+		}
+
+		@Test
+		void test_macAddressIsLowerCaseInLogSource() {
+
+			final var source = new LogSource("Test", "192.0.2.10", "AA:BB:CC:DD:EE:FF", "host");
+			final var mac = source.mac();
+
+			assertThat(mac)
+				.isEqualTo("aa:bb:cc:dd:ee:ff");
 		}
 	}
 
