@@ -3759,6 +3759,72 @@ public class qulogTest {
 	}
 
 	@Nested
+	class HostnameOption {
+
+		static final String FILTER_BODY = """
+			return {
+			  application: 'App',
+			};
+			""";
+
+		static final String ENTRY = """
+			{"MESSAGE": "hello"}
+			""";
+
+		@TempDir
+		Path tempDir;
+
+		@Test
+		void test_hostnameOptionIsSentInHeaderAndComputer() throws Exception {
+
+			final var frames = sendJournalEntries(tempDir, FILTER_BODY, ENTRY, "--hostname", "my-box");
+			final var frame = frames.get(0);
+			final var header = frame.split(" ");
+			final var hostname = header[2];
+			final var computer = sdParam(frame, "computer");
+
+			assertThat(hostname)
+				.isEqualTo("my-box");
+			assertThat(computer)
+				.isEqualTo("my-box");
+		}
+
+		@Test
+		void test_systemHostnameIsUsedWithoutOption() throws Exception {
+
+			final var systemHostname = Files
+				.readString(Path.of("/proc/sys/kernel/hostname"))
+				.trim();
+
+			final var frames = sendJournalEntries(tempDir, FILTER_BODY, ENTRY);
+			final var frame = frames.get(0);
+			final var header = frame.split(" ");
+			final var hostname = header[2];
+			final var computer = sdParam(frame, "computer");
+
+			assertThat(hostname)
+				.isEqualTo(systemHostname);
+			assertThat(computer)
+				.isEqualTo(systemHostname);
+		}
+
+		@Test
+		void test_hostnameWithSpaceIsValidInHeader() throws Exception {
+
+			final var frames = sendJournalEntries(tempDir, FILTER_BODY, ENTRY, "--hostname", "my box");
+			final var frame = frames.get(0);
+			final var header = frame.split(" ");
+			final var hostname = header[2];
+			final var computer = sdParam(frame, "computer");
+
+			assertThat(hostname)
+				.isEqualTo("my_box");
+			assertThat(computer)
+				.isEqualTo("my box");
+		}
+	}
+
+	@Nested
 	class LogLevelOrder {
 
 		static final String RULES_WITH_LEVEL = """
