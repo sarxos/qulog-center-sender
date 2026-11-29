@@ -41,6 +41,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.Nested;
@@ -3821,6 +3822,104 @@ public class qulogTest {
 				.isEqualTo("my_box");
 			assertThat(computer)
 				.isEqualTo("my box");
+		}
+	}
+
+	@Nested
+	class CursorShutdownHook {
+
+		@TempDir
+		Path tempDir;
+
+		/**
+		 * Wait until the condition is true, at most the given time.
+		 *
+		 * @return True when the condition became true in time.
+		 */
+		boolean waitUntil(final BooleanSupplier condition, final Duration timeout) throws InterruptedException {
+
+			final var deadline = Instant.now().plus(timeout);
+
+			while (Instant.now().isBefore(deadline)) {
+				if (condition.getAsBoolean()) {
+					return true;
+				}
+				Thread.sleep(50);
+			}
+
+			return condition.getAsBoolean();
+		}
+
+		/**
+		 * The journal command runs in a separate JVM, because only a real JVM shutdown runs the
+		 * shutdown hook. The process is stopped with SIGTERM, the same as systemd stops the
+		 * service. The second cursor is not saved by the update, because it comes before the save
+		 * interval passed, so only the shutdown hook can save it.
+		 */
+		@Test
+		@Timeout(60)
+		void test_lastCursorIsSavedWhenProcessIsTerminated() throws Exception {
+
+			final var rulesFile = tempDir.resolve("rules.js");
+			final var cursorFile = tempDir.resolve("journal.cursor");
+
+			Files.writeString(rulesFile, "function filter() { return { application: 'App' }; }");
+
+			final var java = Path
+				.of(System.getProperty("java.home"), "bin", "java")
+				.toString();
+
+			try (final var receiver = new LogReceiver()) {
+
+				final var process = new ProcessBuilder(
+					java,
+					"-cp", System.getProperty("java.class.path"),
+					"qulog",
+					"journal",
+					"-s", "Test",
+					"-h", "127.0.0.1",
+					"-p", Integer.toString(receiver.port()),
+					"--mac", "AA:BB:CC:DD:EE:FF",
+					"-r", rulesFile.toString(),
+					"--cursor-file", cursorFile.toString())
+					.redirectError(ProcessBuilder.Redirect.DISCARD)
+					.redirectOutput(ProcessBuilder.Redirect.DISCARD)
+					.start();
+
+				try (final var stdin = process.getOutputStream()) {
+
+					final var entries = """
+						{"MESSAGE": "first", "__CURSOR": "cursor-1"}
+						{"MESSAGE": "second", "__CURSOR": "cursor-2"}
+						""";
+
+					stdin.write(entries.getBytes(UTF_8));
+					stdin.flush();
+
+					final var received = waitUntil(() -> receiver.frames().size() == 2, Duration.ofSeconds(30));
+					final var cursorBeforeStop = Files.readString(cursorFile);
+
+					// Process.destroy() also closes the standard input, so the journal command
+					// can stop at the end of input and save the cursor without the shutdown hook.
+					// ProcessHandle.destroy() only sends SIGTERM.
+
+					process
+						.toHandle()
+						.destroy();
+
+					final var stopped = process.waitFor(30, TimeUnit.SECONDS);
+					final var cursorAfterStop = Files.readString(cursorFile);
+
+					assertThat(received)
+						.isTrue();
+					assertThat(cursorBeforeStop)
+						.isEqualTo("cursor-1");
+					assertThat(stopped)
+						.isTrue();
+					assertThat(cursorAfterStop)
+						.isEqualTo("cursor-2");
+				}
+			}
 		}
 	}
 
