@@ -74,6 +74,8 @@ import java.util.zip.CRC32;
 
 import org.mozilla.javascript.Context;
 import org.mozilla.javascript.Function;
+import org.mozilla.javascript.NativeArray;
+import org.mozilla.javascript.ScriptRuntime;
 import org.mozilla.javascript.Scriptable;
 import org.mozilla.javascript.ScriptableObject;
 import org.mozilla.javascript.Undefined;
@@ -263,7 +265,21 @@ class qulog {
 
 	static CommandLine newCommandLine() {
 		final var cmd = new qulog();
-		return new CommandLine(cmd).setExecutionStrategy(cmd::doInitBeforeExecution);
+		return new CommandLine(cmd)
+			.setExecutionStrategy(cmd::doInitBeforeExecution)
+			.setExecutionExceptionHandler(cmd::handleExecutionException);
+	}
+
+	/**
+	 * Print the error which stopped the command (e.g. a rules file which cannot be loaded) without
+	 * the stack trace, which picocli prints by default. The stack trace is printed only in the
+	 * verbose mode.
+	 *
+	 * @return The exit code 1.
+	 */
+	private int handleExecutionException(final Exception e, final CommandLine commandLine, final ParseResult parseResult) {
+		error(this, "Command failed", e);
+		return 1;
 	}
 
 	private int doInitBeforeExecution(final ParseResult args) {
@@ -559,6 +575,23 @@ class qulog {
 		}
 
 		/**
+		 * Load the rules file again when it was modified. When the new rules cannot be loaded (e.g.
+		 * a syntax error or no 'filter' function), the error is printed once and the previous rules
+		 * are used, until the file is modified again.
+		 *
+		 * @param rules the filtering rules
+		 */
+		private void reloadRules(final Rules rules) {
+			try {
+				if (rules.reloadIfModified()) {
+					parent.log(this, "Reloaded rules file " + rulesFilePath);
+				}
+			} catch (final Exception e) {
+				parent.error(this, "Failed to reload rules file " + rulesFilePath + ", the previous rules are used", e);
+			}
+		}
+
+		/**
 		 * Send the log entry and wait until it is delivered, also when the Log Receiver is not
 		 * available for a long time. The next journal entries are not read while waiting, so they
 		 * are not lost, and the cursor is not moved after the entry which is not delivered yet.
@@ -584,13 +617,14 @@ class qulog {
 				return null;
 			}
 
-			if (rules.reloadIfModified()) {
-				parent.log(this, "Reloaded rules file " + rulesFilePath);
-			}
+			reloadRules(rules);
 
 			final var result = rules.filter(json);
 
 			if (result.isNull()) {
+				result
+					.getUnexpectedType()
+					.ifPresent(type -> parent.warn(this, "Rules returned " + type + " instead of object or null, skipping entry"));
 				return null; // no action
 			}
 
@@ -2155,9 +2189,16 @@ class Rules implements AutoCloseable {
 
 		lastCheckTime = Instant.now();
 
-		if (getModificationTime() == lastModifiedTime) {
+		final var modificationTime = getModificationTime();
+
+		if (modificationTime == lastModifiedTime) {
 			return false;
 		}
+
+		// A file which cannot be loaded is not loaded again until it is modified again, so the
+		// same error is not reported at each check.
+
+		lastModifiedTime = modificationTime;
 
 		load();
 
@@ -2192,6 +2233,12 @@ class Rules implements AutoCloseable {
 		final var newScope = context.initSafeStandardObjects();
 
 		context.evaluateString(newScope, script, file.getFileName().toString(), 1, null);
+
+		final var filter = newScope.get("filter", newScope);
+
+		if (!(filter instanceof Function)) {
+			throw new IllegalStateException("The rules file " + file + " has no 'filter' function");
+		}
 
 		scope = newScope;
 		lastModifiedTime = modificationTime;
@@ -2357,18 +2404,75 @@ class JournalEntryObject extends ScriptableObject {
 }
 
 /**
- * The value returned from the rules 'filter' function: the JS object, or null when the function
- * returned null, undefined or not an object, so the journal entry is skipped.
+ * The value returned from the rules 'filter' function: the plain JS object, or null when the
+ * journal entry is skipped. The entry is skipped when the function returned null or undefined, and
+ * also when it returned a value of other type (e.g. an array, a function or a string), which is a
+ * mistake in the rules, so its type is kept for the warning.
  *
- * @param object the returned JS object, can be null
+ * @param object the returned plain JS object, can be null
+ * @param unexpectedType the description of the returned value of unexpected type, can be null
  */
-record RulesResult(Scriptable object) {
+record RulesResult(Scriptable object, String unexpectedType) {
 
 	/**
 	 * @param result the value returned from the 'filter' function
 	 */
 	RulesResult(final Object result) {
-		this(result instanceof Scriptable object ? object : null);
+		this(toPlainObject(result), getUnexpectedType(result));
+	}
+
+	/**
+	 * @return The returned value as plain JS object, or null when it is not a plain object.
+	 */
+	private static Scriptable toPlainObject(final Object result) {
+		if (isPlainObject(result)) {
+			return (Scriptable) result;
+		} else {
+			return null; // the journal entry is skipped
+		}
+	}
+
+	/**
+	 * @return The description of the returned value, or null when its type is expected.
+	 */
+	private static String getUnexpectedType(final Object result) {
+
+		if (result == null || result instanceof Undefined || isPlainObject(result)) {
+			return null; // null, undefined and plain objects are expected
+		}
+
+		if (result instanceof NativeArray) {
+			return "an array";
+		}
+
+		if (result instanceof Function) {
+			return "a function";
+		}
+
+		if (result instanceof Scriptable object) {
+			return "a " + object.getClassName() + " object";
+		}
+
+		return "a " + ScriptRuntime.typeof(result);
+	}
+
+	/**
+	 * A plain JS object is created with {} or new Object(), so its class name is "Object".
+	 */
+	private static boolean isPlainObject(final Object result) {
+		return result instanceof Scriptable object
+			&& !(result instanceof Function)
+			&& "Object".equals(object.getClassName());
+	}
+
+	/**
+	 * Get the description of the value returned from the 'filter' function, when its type is not
+	 * expected (e.g. "an array"). It is empty for null, undefined and plain objects.
+	 *
+	 * @return The description of the unexpected type, or empty.
+	 */
+	Optional<String> getUnexpectedType() {
+		return Optional.ofNullable(unexpectedType);
 	}
 
 	/**

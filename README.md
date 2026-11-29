@@ -207,6 +207,11 @@ If functions returns:
 * `object` - the log event is sent to QuLog Center, or else if
 * `null` - the log event is discarded.
 
+A value of any other type (for example an array, a function or a string) is a mistake in the
+rules: the log event is discarded and `qulog` prints a warning. When the rules file has no
+`filter()` function, `qulog journal` does not start. When such a file is saved while `qulog`
+runs, the error is printed and the previous rules are used until the file is fixed.
+
 You do not need to restart the service after you change the rules file. The `qulog journal`
 subcommand checks the rules file for changes every few seconds (5 seconds) and loads the new
 rules automatically, so the change is applied a few seconds after you save the file.

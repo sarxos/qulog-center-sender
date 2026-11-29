@@ -1070,6 +1070,33 @@ public class qulogTest {
 					.isEqualTo("a");
 			}
 		}
+
+		@Test
+		void test_previousRulesAreUsedWhenReloadFails() throws Exception {
+
+			final var file = tempDir.resolve("rules.js");
+			final var json = json("MESSAGE", "hello");
+
+			Files.writeString(file, RULES_A);
+
+			try (final var rules = new Rules(file, Duration.ZERO)) {
+
+				rewrite(file, "var other = 1;");
+
+				final var thrown = catchThrowable(rules::reloadIfModified);
+				final var reloadedAgain = rules.reloadIfModified();
+				final var result = rules.filter(json);
+				final var message = result.getString("m").orElseThrow();
+
+				assertThat(thrown)
+					.isInstanceOf(IllegalStateException.class)
+					.hasMessageContaining("has no 'filter' function");
+				assertThat(reloadedAgain)
+					.isFalse();
+				assertThat(message)
+					.isEqualTo("a");
+			}
+		}
 	}
 
 	@Nested
@@ -3220,6 +3247,222 @@ public class qulogTest {
 				.isEqualTo("Option Box");
 			assertThat(application)
 				.isEqualTo("Option App");
+		}
+	}
+
+	@Nested
+	class RulesResultType {
+
+		@TempDir
+		Path tempDir;
+
+		static final String ENTRY = """
+			{"MESSAGE": "hello"}
+			""";
+
+		@Test
+		void test_nullResultSkipsEntry() throws Exception {
+
+			final var filterBody = """
+				return null;
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, ENTRY);
+
+			assertThat(frames)
+				.isEmpty();
+		}
+
+		@Test
+		void test_undefinedResultSkipsEntry() throws Exception {
+
+			final var filterBody = """
+				return undefined;
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, ENTRY);
+
+			assertThat(frames)
+				.isEmpty();
+		}
+
+		@Test
+		void test_stringResultSkipsEntry() throws Exception {
+
+			final var filterBody = """
+				return 'text';
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, ENTRY);
+
+			assertThat(frames)
+				.isEmpty();
+		}
+
+		@Test
+		void test_numberResultSkipsEntry() throws Exception {
+
+			final var filterBody = """
+				return 42;
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, ENTRY);
+
+			assertThat(frames)
+				.isEmpty();
+		}
+
+		@Test
+		void test_booleanResultSkipsEntry() throws Exception {
+
+			final var filterBody = """
+				return true;
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, ENTRY);
+
+			assertThat(frames)
+				.isEmpty();
+		}
+
+		@Test
+		void test_missingReturnSkipsEntry() throws Exception {
+
+			final var filterBody = """
+				const application = 'App';
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, ENTRY);
+
+			assertThat(frames)
+				.isEmpty();
+		}
+
+		/**
+		 * Run the journal command in the dry run with the given rules file content and one entry.
+		 *
+		 * @return The result of the journal command.
+		 */
+		Result journalWithRules(final String rules) throws IOException {
+
+			final var rulesFile = tempDir.resolve("rules.js");
+			Files.writeString(rulesFile, rules);
+
+			final var port = LogReceiver.freePort();
+			final var result = executeWithStdin(ENTRY,
+				"journal",
+				"-s", "Test",
+				"-h", "127.0.0.1",
+				"-p", Integer.toString(port),
+				"--mac", "AA:BB:CC:DD:EE:FF",
+				"-r", rulesFile.toString(),
+				"--dry-run");
+
+			return result;
+		}
+
+		@Test
+		void test_arrayResultSkipsEntryWithWarning() throws Exception {
+
+			final var result = journalWithRules("function filter() { return ['a']; }");
+
+			assertThat(result.err())
+				.contains("Rules returned an array instead of object or null");
+			assertThat(result.out())
+				.isEmpty();
+		}
+
+		@Test
+		void test_functionResultSkipsEntryWithWarning() throws Exception {
+
+			final var result = journalWithRules("function filter() { return function() {}; }");
+
+			assertThat(result.err())
+				.contains("Rules returned a function instead of object or null");
+			assertThat(result.out())
+				.isEmpty();
+		}
+
+		@Test
+		void test_stringObjectResultSkipsEntryWithWarning() throws Exception {
+
+			final var result = journalWithRules("function filter() { return new String('x'); }");
+
+			assertThat(result.err())
+				.contains("Rules returned a String object instead of object or null");
+			assertThat(result.out())
+				.isEmpty();
+		}
+
+		@Test
+		void test_stringResultSkipsEntryWithWarning() throws Exception {
+
+			final var result = journalWithRules("function filter() { return 'text'; }");
+
+			assertThat(result.err())
+				.contains("Rules returned a string instead of object or null");
+			assertThat(result.out())
+				.isEmpty();
+		}
+
+		@Test
+		void test_numberResultSkipsEntryWithWarning() throws Exception {
+
+			final var result = journalWithRules("function filter() { return 42; }");
+
+			assertThat(result.err())
+				.contains("Rules returned a number instead of object or null");
+			assertThat(result.out())
+				.isEmpty();
+		}
+
+		@Test
+		void test_nullResultSkipsEntryWithoutWarning() throws Exception {
+
+			final var result = journalWithRules("function filter() { return null; }");
+
+			assertThat(result.err())
+				.isEmpty();
+			assertThat(result.out())
+				.isEmpty();
+		}
+
+		@Test
+		void test_rulesWithoutFilterFunctionStopJournal() throws Exception {
+
+			final var result = journalWithRules("var other = 1;");
+
+			assertThat(result.exitCode())
+				.isNotZero();
+			assertThat(result.err())
+				.contains("has no 'filter' function");
+		}
+
+		@Test
+		void test_rulesWithFilterWhichIsNotFunctionStopJournal() throws Exception {
+
+			final var result = journalWithRules("var filter = 1;");
+
+			assertThat(result.exitCode())
+				.isNotZero();
+			assertThat(result.err())
+				.contains("has no 'filter' function");
+		}
+
+		@Test
+		void test_emptyObjectResultSendsEntry() throws Exception {
+
+			final var filterBody = """
+				return {};
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, ENTRY);
+			final var message = frameMessage(frames.get(0));
+
+			assertThat(frames)
+				.hasSize(1);
+			assertThat(message)
+				.isEqualTo("hello");
 		}
 	}
 
