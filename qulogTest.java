@@ -3531,6 +3531,112 @@ public class qulogTest {
 	}
 
 	@Nested
+	class ProcessHeader {
+
+		static final String FILTER_BODY = """
+			return {
+			  application: 'App',
+			};
+			""";
+
+		@TempDir
+		Path tempDir;
+
+		/**
+		 * @param frame the syslog frame
+		 * @param index the index of the header field, 3 for APP-NAME and 4 for PROCID
+		 * @return The header field of the syslog frame.
+		 */
+		String headerField(final String frame, final int index) {
+			return frame.split(" ")[index];
+		}
+
+		@Test
+		void test_commIsSentAsAppName() throws Exception {
+
+			final var stdin = """
+				{\
+				  "MESSAGE": "hello",\
+				  "SYSLOG_IDENTIFIER": "ident",\
+				  "_COMM": "comm"\
+				}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, FILTER_BODY, stdin);
+			final var appName = headerField(frames.get(0), 3);
+
+			assertThat(appName)
+				.isEqualTo("comm");
+		}
+
+		@Test
+		void test_unknownIsSentAsAppNameWithoutComm() throws Exception {
+
+			final var stdin = """
+				{"MESSAGE": "hello"}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, FILTER_BODY, stdin);
+			final var appName = headerField(frames.get(0), 3);
+
+			assertThat(appName)
+				.isEqualTo("unknown");
+		}
+
+		@Test
+		void test_pidIsSentAsProcId() throws Exception {
+
+			final var stdin = """
+				{"MESSAGE": "hello", "_PID": "1234"}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, FILTER_BODY, stdin);
+			final var procId = headerField(frames.get(0), 4);
+
+			assertThat(procId)
+				.isEqualTo("1234");
+		}
+
+		@Test
+		void test_zeroIsSentAsProcIdWithoutPid() throws Exception {
+
+			final var stdin = """
+				{"MESSAGE": "hello"}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, FILTER_BODY, stdin);
+			final var procId = headerField(frames.get(0), 4);
+
+			assertThat(procId)
+				.isEqualTo("0");
+		}
+
+		@Test
+		void test_zeroIsSentAsProcIdForInvalidPid() throws Exception {
+
+			final var stdin = """
+				{"MESSAGE": "blank", "_PID": "  "}
+				{"MESSAGE": "text", "_PID": "abc"}
+				{"MESSAGE": "spaces", "_PID": " 42 "}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, FILTER_BODY, stdin);
+			final var blank = headerField(frames.get(0), 4);
+			final var text = headerField(frames.get(1), 4);
+			final var spaces = headerField(frames.get(2), 4);
+
+			assertThat(frames)
+				.hasSize(3);
+			assertThat(blank)
+				.isEqualTo("0");
+			assertThat(text)
+				.isEqualTo("0");
+			assertThat(spaces)
+				.isEqualTo("42");
+		}
+	}
+
+	@Nested
 	class LogLevelOrder {
 
 		static final String RULES_WITH_LEVEL = """

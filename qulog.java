@@ -973,12 +973,32 @@ class qulog {
 				.orElse("unknown");
 		}
 
+		/**
+		 * Get the process ID of the _PID field. The value is used only when it is a number, so a
+		 * damaged value does not stop the processing of the journal entry.
+		 *
+		 * @param json the journal entry
+		 * @return The process ID, or 0 when it is missing or not valid.
+		 */
 		private static long getProcessId(final Map<String, Object> json) {
 			return Optional
 				.ofNullable(json.get("_PID"))
 				.map(Object::toString)
+				.map(String::trim)
+				.filter(journal::isValidProcessId)
 				.map(Long::parseLong)
 				.orElse(0L);
+		}
+
+		/**
+		 * Check that the process ID is a number which can be read as long, so at most 18 digits are
+		 * accepted.
+		 *
+		 * @param pid the process ID from the journal entry
+		 * @return True when the process ID is a valid number.
+		 */
+		static boolean isValidProcessId(final String pid) {
+			return pid.matches("\\d{1,18}");
 		}
 
 		private String getUserName(final Map<String, Object> json, final RulesResult result) {
