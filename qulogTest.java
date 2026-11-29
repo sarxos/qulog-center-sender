@@ -3467,6 +3467,70 @@ public class qulogTest {
 	}
 
 	@Nested
+	class RetryDelay {
+
+		@Test
+		void test_firstRetryDelayIsOneSecond() {
+
+			final var delay = LogReceiverConnection.FIRST_RETRY_DELAY;
+
+			assertThat(delay)
+				.isEqualTo(Duration.ofSeconds(1));
+		}
+
+		@Test
+		void test_delayIsDoubled() {
+
+			final var delay = LogReceiverConnection.nextRetryDelay(Duration.ofSeconds(3));
+
+			assertThat(delay)
+				.isEqualTo(Duration.ofSeconds(6));
+		}
+
+		@Test
+		void test_delaysGrowUpToMaximum() {
+
+			final var delays = new ArrayList<Duration>();
+			var delay = LogReceiverConnection.FIRST_RETRY_DELAY;
+
+			for (int i = 0; i < 8; i++) {
+				delays.add(delay);
+				delay = LogReceiverConnection.nextRetryDelay(delay);
+			}
+
+			assertThat(delays)
+				.containsExactly(
+					Duration.ofSeconds(1),
+					Duration.ofSeconds(2),
+					Duration.ofSeconds(4),
+					Duration.ofSeconds(8),
+					Duration.ofSeconds(16),
+					Duration.ofSeconds(32),
+					Duration.ofSeconds(60),
+					Duration.ofSeconds(60));
+		}
+
+		@Test
+		void test_delayIsCutToMaximum() {
+
+			final var delay = LogReceiverConnection.nextRetryDelay(Duration.ofSeconds(40));
+
+			assertThat(delay)
+				.isEqualTo(LogReceiverConnection.MAX_RETRY_DELAY)
+				.isEqualTo(Duration.ofSeconds(60));
+		}
+
+		@Test
+		void test_maximumDelayStaysTheSame() {
+
+			final var delay = LogReceiverConnection.nextRetryDelay(LogReceiverConnection.MAX_RETRY_DELAY);
+
+			assertThat(delay)
+				.isEqualTo(LogReceiverConnection.MAX_RETRY_DELAY);
+		}
+	}
+
+	@Nested
 	class LogLevelOrder {
 
 		static final String RULES_WITH_LEVEL = """
