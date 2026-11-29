@@ -58,6 +58,7 @@ import org.mozilla.javascript.RhinoException;
 
 import picocli.CommandLine.Help;
 import picocli.CommandLine.Help.Ansi;
+import picocli.CommandLine.Model.OptionSpec;
 
 
 public class qulogTest {
@@ -3025,6 +3026,200 @@ public class qulogTest {
 				.isEqualTo("short-user");
 			assertThat(message)
 				.isEqualTo("short message");
+		}
+	}
+
+	@Nested
+	class ConfigFile {
+
+		@TempDir
+		Path tempDir;
+
+		/**
+		 * Write the config file with the given content.
+		 *
+		 * @return The config file path.
+		 */
+		Path writeConfig(final String content) throws IOException {
+
+			final var configFile = tempDir.resolve("qulog.cfg");
+
+			Files.writeString(configFile, content);
+
+			return configFile;
+		}
+
+		/**
+		 * @return The default value of the option with the given long name, from the config file.
+		 */
+		String defaultValue(final Path configFile, final String optionName) {
+
+			final var provider = new ConfigFileDefaultValueProvider(configFile.toString());
+			final var option = OptionSpec
+				.builder(optionName)
+				.build();
+			final var value = provider.defaultValue(option);
+
+			return value;
+		}
+
+		/**
+		 * Execute the journal command with the given config file. The qulog.config system property
+		 * is used, because the QULOG_CONFIG environment variable cannot be set in tests.
+		 *
+		 * @return The result of the journal command.
+		 */
+		Result executeJournal(final Path configFile, final String stdin, final String... args) {
+
+			System.setProperty("qulog.config", configFile.toString());
+
+			try {
+				return executeWithStdin(stdin, args);
+			} finally {
+				System.clearProperty("qulog.config");
+			}
+		}
+
+		@Test
+		void test_valueIsReadByLongOptionName() throws Exception {
+
+			final var configFile = writeConfig("""
+				host   = 192.0.2.10
+				source =   My Box   \n
+				""");
+
+			final var host = defaultValue(configFile, "--host");
+			final var source = defaultValue(configFile, "--source");
+
+			assertThat(host)
+				.isEqualTo("192.0.2.10");
+			assertThat(source)
+				.isEqualTo("My Box");
+		}
+
+		@Test
+		void test_missingKeyHasNoValue() throws Exception {
+
+			final var configFile = writeConfig("""
+				host = 192.0.2.10
+				""");
+
+			final var port = defaultValue(configFile, "--port");
+
+			assertThat(port)
+				.isNull();
+		}
+
+		@Test
+		void test_missingConfigFileHasNoValues() {
+
+			final var configFile = tempDir.resolve("missing.cfg");
+			final var host = defaultValue(configFile, "--host");
+
+			assertThat(host)
+				.isNull();
+		}
+
+		@Test
+		void test_noConfigFileHasNoValues() {
+
+			final var provider = new ConfigFileDefaultValueProvider(null);
+			final var option = OptionSpec
+				.builder("--host")
+				.build();
+			final var host = provider.defaultValue(option);
+
+			assertThat(host)
+				.isNull();
+		}
+
+		@Test
+		void test_journalUsesOptionsFromConfigFile() throws Exception {
+
+			final var rulesFile = tempDir.resolve("rules.js");
+			Files.writeString(rulesFile, "function filter() { return {}; }");
+
+			final var receiver = new LogReceiver();
+			final var configFile = writeConfig("""
+				# comment line
+				source      = Config Box
+				host        = 127.0.0.1
+				port        = %s
+				mac         = AA:BB:CC:DD:EE:FF
+				rules       = %s
+				application = Config App
+				category    = Config Category
+				user        = config-user
+				level       = warning
+				""".formatted(receiver.port(), rulesFile));
+
+			final var stdin = """
+				{"MESSAGE": "hello"}
+				""";
+
+			final var result = executeJournal(configFile, stdin, "journal");
+
+			receiver.close();
+
+			final var frames = receiver.frames();
+			final var frame = frames.get(0);
+			final var source = sdParam(frame, "source");
+			final var application = sdParam(frame, "application");
+			final var category = sdParam(frame, "category");
+			final var user = sdParam(frame, "user");
+
+			assertThat(result.exitCode())
+				.isZero();
+			assertThat(frame)
+				.startsWith("<12>1 ");
+			assertThat(source)
+				.isEqualTo("Config Box");
+			assertThat(application)
+				.isEqualTo("Config App");
+			assertThat(category)
+				.isEqualTo("Config Category");
+			assertThat(user)
+				.isEqualTo("config-user");
+		}
+
+		@Test
+		void test_commandLineOptionHasPrecedenceOverConfigFile() throws Exception {
+
+			final var rulesFile = tempDir.resolve("rules.js");
+			Files.writeString(rulesFile, "function filter() { return {}; }");
+
+			final var receiver = new LogReceiver();
+			final var configFile = writeConfig("""
+				source      = Config Box
+				host        = 127.0.0.1
+				port        = %s
+				mac         = AA:BB:CC:DD:EE:FF
+				rules       = %s
+				application = Config App
+				""".formatted(receiver.port(), rulesFile));
+
+			final var stdin = """
+				{"MESSAGE": "hello"}
+				""";
+
+			final var result = executeJournal(configFile, stdin,
+				"journal",
+				"-s", "Option Box",
+				"--application", "Option App");
+
+			receiver.close();
+
+			final var frames = receiver.frames();
+			final var frame = frames.get(0);
+			final var source = sdParam(frame, "source");
+			final var application = sdParam(frame, "application");
+
+			assertThat(result.exitCode())
+				.isZero();
+			assertThat(source)
+				.isEqualTo("Option Box");
+			assertThat(application)
+				.isEqualTo("Option App");
 		}
 	}
 

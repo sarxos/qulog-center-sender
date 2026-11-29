@@ -2411,19 +2411,30 @@ record RulesResult(Scriptable object) {
 }
 
 /**
- * Loads default options from config file pointed by <code>QULOG_CONFIG</code> environment variable.
+ * Loads default options from config file pointed by <code>qulog.config</code> system property or,
+ * when it is not set, by <code>QULOG_CONFIG</code> environment variable. The keys in the file are
+ * the long option names without the "--" prefix, e.g. "host = 192.0.2.10". The options given in the
+ * command line have precedence over the values from the file.
  */
 class ConfigFileDefaultValueProvider implements IDefaultValueProvider {
 
 	private static final String CONFIG_ENV_VAR = "QULOG_CONFIG";
+	private static final String CONFIG_PROPERTY = "qulog.config";
 
 	private final Properties props = new Properties();
 
+	/**
+	 * Used by picocli. The config file path is read from the qulog.config system property, or from
+	 * the QULOG_CONFIG environment variable.
+	 */
 	ConfigFileDefaultValueProvider() {
+		this(System.getProperty(CONFIG_PROPERTY, System.getenv(CONFIG_ENV_VAR)));
+	}
 
-		final var path = System
-			.getenv()
-			.get(CONFIG_ENV_VAR);
+	/**
+	 * @param path the config file path, can be null or blank when there is no config file
+	 */
+	ConfigFileDefaultValueProvider(final String path) {
 
 		if (path == null || path.isBlank()) {
 			return; // do not load config file
@@ -2432,7 +2443,8 @@ class ConfigFileDefaultValueProvider implements IDefaultValueProvider {
 		try (final var fis = new FileInputStream(path)) {
 			props.load(fis);
 		} catch (IOException ignored) {
-			// ignore
+			// a missing or unreadable config file gives no default values, and the required
+			// options which are not given in the command line are reported by picocli
 		}
 	}
 
