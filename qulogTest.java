@@ -3637,6 +3637,128 @@ public class qulogTest {
 	}
 
 	@Nested
+	class TestCommand {
+
+		/**
+		 * The result of the test command and the syslog frames received by the Log Receiver.
+		 */
+		record Sent(Result result, List<String> frames) {}
+
+		/**
+		 * Run the test command with the given extra options and message to the local Log
+		 * Receiver.
+		 *
+		 * @return The result of the command and the received syslog frames.
+		 */
+		Sent sendTestCommand(final String... extra) throws Exception {
+
+			final var receiver = new LogReceiver();
+			final var args = new ArrayList<String>(List.of(
+				"test",
+				"-s", "Test",
+				"-h", "127.0.0.1",
+				"-p", Integer.toString(receiver.port()),
+				"--mac", "AA:BB:CC:DD:EE:FF"));
+
+			args.addAll(List.of(extra));
+
+			final var result = execute(args.toArray(String[]::new));
+
+			receiver.close();
+
+			final var frames = receiver.frames();
+
+			return new Sent(result, frames);
+		}
+
+		@Test
+		void test_testCommandSendsLogEntry() throws Exception {
+
+			final var sent = sendTestCommand(
+				"-a", "My App",
+				"-n", "myapp",
+				"-c", "Test Events",
+				"Test message");
+
+			final var result = sent.result();
+			final var frames = sent.frames();
+			final var frame = frames.get(0);
+			final var header = frame.split(" ");
+			final var processName = header[3];
+			final var messageType = header[5];
+			final var application = sdParam(frame, "application");
+			final var category = sdParam(frame, "category");
+			final var user = sdParam(frame, "user");
+			final var message = frameMessage(frame);
+			final var expectedApplication = new LogApplication("My App", "myapp");
+			final var expectedCategory = new LogCategory("Test Events");
+			final var expectedMessageType = LogEntry.getDefaultMessageType(expectedApplication, expectedCategory);
+
+			assertThat(result.exitCode())
+				.isZero();
+			assertThat(frames)
+				.hasSize(1);
+			assertThat(frame)
+				.startsWith("<14>1 ");
+			assertThat(processName)
+				.isEqualTo("myapp");
+			assertThat(messageType)
+				.isEqualTo(expectedMessageType);
+			assertThat(application)
+				.isEqualTo("My App");
+			assertThat(category)
+				.isEqualTo("Test Events");
+			assertThat(user)
+				.isEqualTo(System.getProperty("user.name"));
+			assertThat(message)
+				.isEqualTo("Test message");
+		}
+
+		@Test
+		void test_testCommandSendsGivenLevel() throws Exception {
+
+			final var warning = sendTestCommand(
+				"-a", "App",
+				"-n", "app",
+				"-c", "Cat",
+				"-l", "warning",
+				"hello");
+			final var error = sendTestCommand(
+				"-a", "App",
+				"-n", "app",
+				"-c", "Cat",
+				"--level", "ERROR",
+				"hello");
+			final var warningFrames = warning.frames();
+			final var errorFrames = error.frames();
+			final var warningFrame = warningFrames.get(0);
+			final var errorFrame = errorFrames.get(0);
+
+			assertThat(warningFrame)
+				.startsWith("<12>1 ");
+			assertThat(errorFrame)
+				.startsWith("<11>1 ");
+		}
+
+		@Test
+		void test_testCommandRequiresApplicationProcessAndCategory() throws Exception {
+
+			final var sent = sendTestCommand("hello");
+			final var result = sent.result();
+			final var frames = sent.frames();
+
+			assertThat(result.exitCode())
+				.isNotZero();
+			assertThat(result.err())
+				.contains("--application")
+				.contains("--process-name")
+				.contains("--category");
+			assertThat(frames)
+				.isEmpty();
+		}
+	}
+
+	@Nested
 	class LogLevelOrder {
 
 		static final String RULES_WITH_LEVEL = """
