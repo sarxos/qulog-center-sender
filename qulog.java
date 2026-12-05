@@ -69,8 +69,8 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.function.Consumer;
-import java.util.function.LongConsumer;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 import java.util.zip.CRC32;
 
@@ -398,6 +398,17 @@ class qulog {
 		 */
 		static final String OWN_UNIT = "qulog.service";
 
+		/**
+		 * The application and category of the internal events about problems of qulog itself.
+		 */
+		static final String INTERNAL_APPLICATION = "qulog";
+		static final String INTERNAL_CATEGORY = "qulog Errors";
+
+		/**
+		 * The message type of the internal event about a too long journal entry.
+		 */
+		static final String ENTRY_TOO_LONG_TYPE = "qulog-entry-too-long";
+
 		@ParentCommand
 		private qulog parent;
 
@@ -493,27 +504,28 @@ class qulog {
 		@Override
 		public void run() {
 
-			var line = "";
+			JournalLine line;
 
 			try (
 				final var rules = new Rules(rulesFilePath);
 				final var connection = createConnection();
 				final var cursor = createCursor();
-				final var stdin = new JournalLineReader(System.in, JournalLineReader.MAX_LINE_LENGTH, this::warnTooLongLine)) {
+				final var stdin = new JournalLineReader(System.in, JournalLineReader.MAX_LINE_LENGTH)) {
 
 				parent.log(this, "Loaded rules file " + rulesFilePath);
 
 				while ((line = stdin.readLine()) != null) {
 
-					final var json = parse(line);
+					if (line.isTooLong()) {
+						skipTooLongLine(connection, cursor, line);
+						continue;
+					}
+
+					final var json = parse(line.text());
 					final var entry = toLogEntry(rules, json);
 
 					if (entry != null) {
-						if (isDryRun) {
-							print(entry);
-						} else {
-							deliver(connection, entry);
-						}
+						send(connection, entry);
 					}
 
 					updateCursor(cursor, json);
@@ -526,12 +538,97 @@ class qulog {
 		}
 
 		/**
-		 * Print the warning about the journal entry which is skipped because it is too long.
-		 *
-		 * @param length the number of characters in the skipped line
+		 * Send the log entry to the Log Receiver, or print it in the dry run.
 		 */
-		private void warnTooLongLine(final long length) {
-			parent.warn(this, "Journal entry with " + length + " characters is longer than " + JournalLineReader.MAX_LINE_LENGTH + ", skipping entry");
+		private void send(final LogReceiverConnection connection, final LogEntry entry) throws InterruptedException {
+			if (isDryRun) {
+				print(entry);
+			} else {
+				deliver(connection, entry);
+			}
+		}
+
+		/**
+		 * Skip the journal entry which is too long. A warning is printed to the journal, and an
+		 * internal error event is sent to QuLog Center, because the warning of the service is
+		 * not sent from the journal (see {@link #isOwnEntry(Map)}). The cursor and the time of the
+		 * entry are read from the beginning of the line, so the entry is not read again after a
+		 * restart, and the event has the time of the skipped entry.
+		 *
+		 * @param connection the connection to the Log Receiver, null in the dry run
+		 * @param cursor the journal cursor, can be null
+		 * @param line the beginning of the too long line
+		 */
+		private void skipTooLongLine(final LogReceiverConnection connection, final JournalCursor cursor, final JournalLine line) throws InterruptedException {
+
+			final var fields = getTooLongLineFields(line.text());
+			final var program = Optional
+				.ofNullable(fields.get("SYSLOG_IDENTIFIER"))
+				.or(() -> Optional.ofNullable(fields.get("_COMM")))
+				.map(name -> " from " + name)
+				.orElse("");
+			final var message = "Journal entry" + program + " with " + line.length() + " characters is longer than " + JournalLineReader.MAX_LINE_LENGTH + ", skipping entry";
+
+			parent.warn(this, message);
+
+			final var entry = createInternalEvent(LogLevel.ERROR, ENTRY_TOO_LONG_TYPE, getEventDateTime(fields), message);
+
+			send(connection, entry);
+			updateCursor(cursor, fields);
+		}
+
+		/**
+		 * Read the fields which are needed for the internal event from the beginning of a too long
+		 * line, which is not a whole JSON object. journalctl writes __CURSOR and
+		 * __REALTIME_TIMESTAMP first, and the other fields only when they are in the beginning.
+		 *
+		 * @param prefix the beginning of the too long line
+		 * @return The found field values.
+		 */
+		static Map<String, Object> getTooLongLineFields(final String prefix) {
+
+			final var fields = new HashMap<String, Object>();
+
+			for (final var name : List.of("__CURSOR", "__REALTIME_TIMESTAMP", "SYSLOG_IDENTIFIER", "_COMM")) {
+
+				final var matcher = Pattern
+					.compile("\"" + name + "\"\\s*:\\s*\"([^\"\\\\]*)\"")
+					.matcher(prefix);
+
+				if (matcher.find()) {
+					fields.put(name, matcher.group(1));
+				}
+			}
+
+			final var timestamp = fields.get("__REALTIME_TIMESTAMP");
+
+			if (timestamp != null && !timestamp.toString().matches("\\d{1,18}")) {
+				fields.remove("__REALTIME_TIMESTAMP"); // a damaged time is not used, the current time is
+			}
+
+			return fields;
+		}
+
+		/**
+		 * Create the internal event about a problem of qulog itself. It does not go through the
+		 * rules, and it has a fixed application, category and message type, so the events can be
+		 * flagged or notified in QuLog Center.
+		 *
+		 * @param level the log level
+		 * @param messageType the type of the problem
+		 * @param datetime the time of the event
+		 * @param message the description of the problem
+		 * @return The log entry of the internal event.
+		 */
+		private LogEntry createInternalEvent(final LogLevel level, final String messageType, final OffsetDateTime datetime, final String message) {
+
+			final var source = parent.source;
+			final var application = new LogApplication(INTERNAL_APPLICATION, INTERNAL_APPLICATION);
+			final var category = new LogCategory(INTERNAL_CATEGORY);
+			final var user = System.getProperty("user.name");
+			final var sd = new LogStructuredData(source, application, category, user, messageType);
+
+			return new LogEntry(level, datetime, source, application, sd, message, messageType);
 		}
 
 		/**
@@ -1872,11 +1969,22 @@ class MacAddressDetectionException extends SocketException {
 }
 
 /**
+ * One line read from the journal: the journal entry, or only the beginning of the line when it is
+ * longer than the maximum length.
+ *
+ * @param text the line without the line break, or its beginning when the line is too long
+ * @param length the number of characters of the whole line
+ * @param isTooLong true when the line is too long and only its beginning is kept
+ */
+record JournalLine(String text, long length, boolean isTooLong) {}
+
+/**
  * Reads the journal entries line by line, the same as {@link BufferedReader#readLine()}, but keeps
  * at most the given number of characters of one line in memory. A longer line (e.g. an entry with
- * a very large field) is read to its end and skipped, so it cannot use all the heap and stop the
- * journal command with an OutOfMemoryError. Lines end with a line feed, and a carriage return
- * before it is removed.
+ * a very large field) is read to its end, but only its beginning is kept, so it cannot use all the
+ * heap and stop the journal command with an OutOfMemoryError. journalctl writes the __CURSOR and
+ * __REALTIME_TIMESTAMP fields first, so they are in the beginning of the line. Lines end with a
+ * line feed, and a carriage return before it is removed.
  */
 class JournalLineReader implements AutoCloseable {
 
@@ -1886,9 +1994,13 @@ class JournalLineReader implements AutoCloseable {
 	 */
 	static final int MAX_LINE_LENGTH = 1024 * 1024;
 
+	/**
+	 * Number of characters which are kept from the beginning of a too long line.
+	 */
+	static final int TOO_LONG_LINE_PREFIX_LENGTH = 1024;
+
 	private final Reader reader;
 	private final int maxLength;
-	private final LongConsumer onTooLongLine;
 	private final char[] buffer = new char[8192];
 	private int position;
 	private int limit;
@@ -1896,29 +2008,26 @@ class JournalLineReader implements AutoCloseable {
 	/**
 	 * @param input the journal entries, one per line, in UTF-8
 	 * @param maxLength the maximum number of characters of one line
-	 * @param onTooLongLine called with the length of each skipped line
 	 */
-	JournalLineReader(final InputStream input, final int maxLength, final LongConsumer onTooLongLine) {
-		this(new InputStreamReader(input, UTF_8), maxLength, onTooLongLine);
+	JournalLineReader(final InputStream input, final int maxLength) {
+		this(new InputStreamReader(input, UTF_8), maxLength);
 	}
 
 	/**
 	 * @param reader the journal entries, one per line
 	 * @param maxLength the maximum number of characters of one line
-	 * @param onTooLongLine called with the length of each skipped line
 	 */
-	JournalLineReader(final Reader reader, final int maxLength, final LongConsumer onTooLongLine) {
+	JournalLineReader(final Reader reader, final int maxLength) {
 		this.reader = reader;
 		this.maxLength = maxLength;
-		this.onTooLongLine = onTooLongLine;
 	}
 
 	/**
-	 * Read the next line which is not too long. Too long lines are skipped.
+	 * Read the next line. For a too long line, only its beginning is returned.
 	 *
-	 * @return The line without the line break, or null at the end of input.
+	 * @return The line, or null at the end of input.
 	 */
-	String readLine() throws IOException {
+	JournalLine readLine() throws IOException {
 
 		final var line = new StringBuilder();
 		var length = 0L;
@@ -1945,22 +2054,12 @@ class JournalLineReader implements AutoCloseable {
 			if (length <= maxLength) {
 				line.append(buffer, start, count);
 			} else {
-				line.setLength(0); // the line is too long, so its text is not kept
+				keepPrefix(line, start, count);
 			}
 
 			if (position < limit) {
-
 				position++; // the line feed
-
-				if (length > maxLength) {
-					onTooLongLine.accept(length);
-					line.setLength(0);
-					length = 0;
-					hasData = false;
-					continue;
-				}
-
-				return withoutCarriageReturn(line);
+				return toJournalLine(line, length);
 			}
 		}
 
@@ -1968,12 +2067,38 @@ class JournalLineReader implements AutoCloseable {
 			return null; // nothing more to read
 		}
 
-		if (length > maxLength) {
-			onTooLongLine.accept(length);
-			return null; // the last line is too long and has no line break
+		return toJournalLine(line, length);
+	}
+
+	/**
+	 * Cut the line to the prefix length, or add the read characters up to the prefix length.
+	 */
+	private void keepPrefix(final StringBuilder line, final int start, final int count) {
+
+		if (line.length() > TOO_LONG_LINE_PREFIX_LENGTH) {
+			line.setLength(TOO_LONG_LINE_PREFIX_LENGTH);
 		}
 
-		return withoutCarriageReturn(line);
+		final var free = TOO_LONG_LINE_PREFIX_LENGTH - line.length();
+
+		if (free > 0) {
+			line.append(buffer, start, Math.min(free, count));
+		}
+	}
+
+	private JournalLine toJournalLine(final StringBuilder line, final long length) {
+
+		if (length > maxLength) {
+			return new JournalLine(line.toString(), length, true);
+		}
+
+		final var lineLength = line.length();
+
+		if (lineLength > 0 && line.charAt(lineLength - 1) == '\r') {
+			line.setLength(lineLength - 1);
+		}
+
+		return new JournalLine(line.toString(), length, false);
 	}
 
 	/**
@@ -1991,17 +2116,6 @@ class JournalLineReader implements AutoCloseable {
 		limit = count;
 
 		return true;
-	}
-
-	private static String withoutCarriageReturn(final StringBuilder line) {
-
-		final var length = line.length();
-
-		if (length > 0 && line.charAt(length - 1) == '\r') {
-			line.setLength(length - 1);
-		}
-
-		return line.toString();
 	}
 
 	@Override

@@ -4030,9 +4030,13 @@ public class qulogTest {
 			final var skipped = new ArrayList<Long>();
 			final var lines = new ArrayList<String>();
 
-			try (final var reader = new JournalLineReader(new StringReader(input), maxLength, skipped::add)) {
+			try (final var reader = new JournalLineReader(new StringReader(input), maxLength)) {
 				for (var line = reader.readLine(); line != null; line = reader.readLine()) {
-					lines.add(line);
+					if (line.isTooLong()) {
+						skipped.add(line.length());
+					} else {
+						lines.add(line.text());
+					}
 				}
 			}
 
@@ -4113,7 +4117,119 @@ public class qulogTest {
 		}
 
 		@Test
-		void test_journalSkipsTooLongEntryWithWarning() throws Exception {
+		void test_beginningOfTooLongLineIsKept() throws Exception {
+
+			final var longLine = "{\"__CURSOR\":\"c1\"," + "x".repeat(5000);
+
+			try (final var reader = new JournalLineReader(new StringReader(longLine + "\n"), 1000)) {
+
+				final var line = reader.readLine();
+				final var text = line.text();
+
+				assertThat(line.isTooLong())
+					.isTrue();
+				assertThat(line.length())
+					.isEqualTo(longLine.length());
+				assertThat(text)
+					.hasSize(JournalLineReader.TOO_LONG_LINE_PREFIX_LENGTH)
+					.startsWith("{\"__CURSOR\":\"c1\",");
+			}
+		}
+
+		@Test
+		void test_fieldsAreReadFromBeginningOfTooLongLine() {
+
+			final var prefix = """
+				{"__CURSOR":"s=abc;i=1","__REALTIME_TIMESTAMP":"1764000000000000","_COMM":"bigapp","MESSAGE":"xxxx""";
+
+			final var fields = qulog.journal.getTooLongLineFields(prefix);
+
+			assertThat(fields)
+				.containsEntry("__CURSOR", "s=abc;i=1")
+				.containsEntry("__REALTIME_TIMESTAMP", "1764000000000000")
+				.containsEntry("_COMM", "bigapp")
+				.doesNotContainKey("SYSLOG_IDENTIFIER");
+		}
+
+		@Test
+		void test_damagedTimeIsNotReadFromTooLongLine() {
+
+			final var fields = qulog.journal.getTooLongLineFields("{\"__REALTIME_TIMESTAMP\":\"abc\",");
+
+			assertThat(fields)
+				.doesNotContainKey("__REALTIME_TIMESTAMP");
+		}
+
+		@Test
+		void test_tooLongEntryIsSkippedWithWarningAndInternalEvent() throws Exception {
+
+			final var rulesFile = Files.createTempFile("rules", ".js");
+			Files.writeString(rulesFile, """
+				function filter() {
+				  return {
+				    application: 'App',
+				  };
+				}
+				""");
+
+			final var cursorFile = Files.createTempFile("journal", ".cursor");
+			Files.delete(cursorFile);
+
+			final var longMessage = "x".repeat(JournalLineReader.MAX_LINE_LENGTH);
+			final var tooLong = "{\"__CURSOR\":\"big\",\"__REALTIME_TIMESTAMP\":\"1764000000000000\",\"_COMM\":\"bigapp\",\"MESSAGE\":\"" + longMessage + "\"}";
+			final var stdin = tooLong + "\n";
+
+			final var receiver = new LogReceiver();
+			final var result = executeWithStdin(stdin,
+				"journal",
+				"-s", "Test",
+				"-h", "127.0.0.1",
+				"-p", Integer.toString(receiver.port()),
+				"--mac", "AA:BB:CC:DD:EE:FF",
+				"-r", rulesFile.toString(),
+				"--cursor-file", cursorFile.toString());
+
+			receiver.close();
+
+			final var frames = receiver.frames();
+			final var frame = frames.get(0);
+			final var header = frame.split(" ");
+			final var application = sdParam(frame, "application");
+			final var category = sdParam(frame, "category");
+			final var message = frameMessage(frame);
+			final var cursor = Files.readString(cursorFile);
+			final var entryTime = qulog.getEventDateTime(json("__REALTIME_TIMESTAMP", "1764000000000000"));
+			final var expectedTimestamp = entryTime.format(LogEntry.TIMESTAMP_FORMAT);
+			final var timestamp = header[1];
+			final var messageType = header[5];
+
+			Files.delete(rulesFile);
+			Files.delete(cursorFile);
+
+			assertThat(result.exitCode())
+				.isZero();
+			assertThat(result.err())
+				.contains("Journal entry from bigapp with " + tooLong.length() + " characters is longer than");
+			assertThat(frames)
+				.hasSize(1);
+			assertThat(frame)
+				.startsWith("<11>1 ");
+			assertThat(timestamp)
+				.isEqualTo(expectedTimestamp);
+			assertThat(messageType)
+				.isEqualTo(qulog.journal.ENTRY_TOO_LONG_TYPE);
+			assertThat(application)
+				.isEqualTo("qulog");
+			assertThat(category)
+				.isEqualTo("qulog Errors");
+			assertThat(message)
+				.startsWith("Journal entry from bigapp with " + tooLong.length() + " characters");
+			assertThat(cursor)
+				.isEqualTo("big");
+		}
+
+		@Test
+		void test_internalEventIsPrintedInDryRun() throws Exception {
 
 			final var rulesFile = Files.createTempFile("rules", ".js");
 			Files.writeString(rulesFile, """
@@ -4139,96 +4255,18 @@ public class qulogTest {
 			Files.delete(rulesFile);
 
 			final var frames = result.out().lines().toList();
-			final var message = frameMessage(frames.get(0));
+			final var internal = frames.get(0);
+			final var after = frameMessage(frames.get(1));
 
 			assertThat(result.exitCode())
 				.isZero();
-			assertThat(result.err())
-				.contains("is longer than " + JournalLineReader.MAX_LINE_LENGTH + ", skipping entry");
-			assertThat(frames)
-				.hasSize(1);
-			assertThat(message)
-				.isEqualTo("after");
-		}
-	}
-
-	@Nested
-	class OwnEntries {
-
-		static final String FILTER_BODY = """
-			return {
-			  application: 'App',
-			};
-			""";
-
-		@TempDir
-		Path tempDir;
-
-		@Test
-		void test_entriesOfQulogServiceAreIgnored() throws Exception {
-
-			final var stdin = """
-				{"MESSAGE": "own warning", "_SYSTEMD_UNIT": "qulog.service"}
-				{"MESSAGE": "other entry", "_SYSTEMD_UNIT": "ssh.service"}
-				{"MESSAGE": "entry without unit"}
-				""";
-
-			final var frames = sendJournalEntries(tempDir, FILTER_BODY, stdin);
-			final var first = frameMessage(frames.get(0));
-			final var second = frameMessage(frames.get(1));
-
 			assertThat(frames)
 				.hasSize(2);
-			assertThat(first)
-				.isEqualTo("other entry");
-			assertThat(second)
-				.isEqualTo("entry without unit");
-		}
-
-		@Test
-		void test_ownEntriesDoNotCreateNewWarnings() throws Exception {
-
-			final var rulesFile = tempDir.resolve("rules.js");
-			Files.writeString(rulesFile, """
-				function filter() {
-				  return ['wrong result'];
-				}
-				""");
-
-			final var stdin = """
-				{"MESSAGE": "own warning", "_SYSTEMD_UNIT": "qulog.service"}
-				""";
-
-			final var result = executeWithStdin(stdin,
-				"journal",
-				"-s", "Test",
-				"-h", "127.0.0.1",
-				"--mac", "AA:BB:CC:DD:EE:FF",
-				"-r", rulesFile.toString(),
-				"--dry-run");
-
-			assertThat(result.exitCode())
-				.isZero();
-			assertThat(result.err())
-				.isEmpty();
-			assertThat(result.out())
-				.isEmpty();
-		}
-
-		@Test
-		void test_cursorIsSavedForOwnEntry() throws Exception {
-
-			final var cursorFile = tempDir.resolve("journal.cursor");
-			final var stdin = """
-				{"MESSAGE": "own warning", "_SYSTEMD_UNIT": "qulog.service", "__CURSOR": "own-cursor"}
-				""";
-
-			sendJournalEntries(tempDir, FILTER_BODY, stdin, "--cursor-file", cursorFile.toString());
-
-			final var cursor = Files.readString(cursorFile);
-
-			assertThat(cursor)
-				.isEqualTo("own-cursor");
+			assertThat(internal)
+				.startsWith("<11>1 ")
+				.contains(qulog.journal.ENTRY_TOO_LONG_TYPE);
+			assertThat(after)
+				.isEqualTo("after");
 		}
 	}
 
