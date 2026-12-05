@@ -19,6 +19,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
 import java.io.PrintWriter;
 import java.io.StringReader;
 import java.io.StringWriter;
@@ -4217,7 +4219,7 @@ public class qulogTest {
 			assertThat(timestamp)
 				.isEqualTo(expectedTimestamp);
 			assertThat(messageType)
-				.isEqualTo(qulog.journal.ENTRY_TOO_LONG_TYPE);
+				.isEqualTo(qulog.journal.TYPE_ENTRY_TOO_LONG);
 			assertThat(application)
 				.isEqualTo("qulog");
 			assertThat(category)
@@ -4264,9 +4266,109 @@ public class qulogTest {
 				.hasSize(2);
 			assertThat(internal)
 				.startsWith("<11>1 ")
-				.contains(qulog.journal.ENTRY_TOO_LONG_TYPE);
+				.contains(qulog.journal.TYPE_ENTRY_TOO_LONG);
 			assertThat(after)
 				.isEqualTo("after");
+		}
+	}
+
+	@Nested
+	class RulesReloadEvent {
+
+		@TempDir
+		Path tempDir;
+
+		/**
+		 * The journal command checks the rules file at most every 5 seconds, so the test writes the
+		 * broken rules when the first entry is sent, and gives the second entry after this interval.
+		 */
+		@Test
+		@Timeout(30)
+		void test_failedReloadSendsInternalEventAndKeepsPreviousRules() throws Exception {
+
+			final var rulesFile = tempDir.resolve("rules.js");
+
+			Files.writeString(rulesFile, """
+				function filter() {
+				  return {
+				    application: 'App',
+				    message: 'old rules ' + $LOG.MESSAGE,
+				  };
+				}
+				""");
+
+			final var receiver = new LogReceiver();
+			final var stdin = new PipedOutputStream();
+			final var input = new PipedInputStream(stdin);
+			final var originalStdin = System.in;
+
+			final var writer = new Thread(() -> {
+				try (stdin) {
+					stdin.write("{\"MESSAGE\":\"first\"}\n".getBytes(UTF_8));
+					stdin.flush();
+
+					// change the rules only when the first entry is sent, so the old rules are loaded
+
+					while (receiver.frames().isEmpty()) {
+						Thread.sleep(50);
+					}
+
+					final var modified = Files.getLastModifiedTime(rulesFile).toInstant().plusSeconds(60);
+					Files.writeString(rulesFile, "var broken = 1;");
+					Files.setLastModifiedTime(rulesFile, FileTime.from(modified));
+
+					Thread.sleep(Rules.DEFAULT_CHECK_INTERVAL.plusMillis(500));
+
+					stdin.write("{\"MESSAGE\":\"second\"}\n".getBytes(UTF_8));
+				} catch (Exception e) {
+					throw new RuntimeException(e);
+				}
+			});
+
+			System.setIn(input);
+
+			final Result result;
+
+			try {
+				writer.start();
+				result = execute(
+					"journal",
+					"-s", "Test",
+					"-h", "127.0.0.1",
+					"-p", Integer.toString(receiver.port()),
+					"--mac", "AA:BB:CC:DD:EE:FF",
+					"-r", rulesFile.toString());
+				writer.join();
+			} finally {
+				System.setIn(originalStdin);
+			}
+
+			receiver.close();
+
+			final var frames = receiver.frames();
+			final var first = frameMessage(frames.get(0));
+			final var event = frames.get(1);
+			final var eventMessage = frameMessage(event);
+			final var eventType = event.split(" ")[5];
+			final var second = frameMessage(frames.get(2));
+
+			assertThat(result.exitCode())
+				.isZero();
+			assertThat(result.err())
+				.contains("Failed to reload rules file");
+			assertThat(frames)
+				.hasSize(3);
+			assertThat(first)
+				.isEqualTo("old rules first");
+			assertThat(event)
+				.startsWith("<11>1 ");
+			assertThat(eventType)
+				.isEqualTo(qulog.journal.TYPE_RULES_RELOAD_FAILED);
+			assertThat(eventMessage)
+				.contains("Failed to reload rules file")
+				.contains("has no 'filter' function");
+			assertThat(second)
+				.isEqualTo("old rules second");
 		}
 	}
 

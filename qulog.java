@@ -407,7 +407,12 @@ class qulog {
 		/**
 		 * The message type of the internal event about a too long journal entry.
 		 */
-		static final String ENTRY_TOO_LONG_TYPE = "qulog-entry-too-long";
+		static final String TYPE_ENTRY_TOO_LONG = "qulog-entry-too-long";
+
+		/**
+		 * The message type of the internal event about rules which cannot be reloaded.
+		 */
+		static final String TYPE_RULES_RELOAD_FAILED = "qulog-rules-reload-failed";
 
 		@ParentCommand
 		private qulog parent;
@@ -516,6 +521,8 @@ class qulog {
 
 				while ((line = stdin.readLine()) != null) {
 
+					reloadRules(rules, connection);
+
 					if (line.isTooLong()) {
 						skipTooLongLine(connection, cursor, line);
 						continue;
@@ -571,7 +578,7 @@ class qulog {
 
 			parent.warn(this, message);
 
-			final var entry = createInternalEvent(LogLevel.ERROR, ENTRY_TOO_LONG_TYPE, getEventDateTime(fields), message);
+			final var entry = createInternalEvent(LogLevel.ERROR, TYPE_ENTRY_TOO_LONG, getEventDateTime(fields), message);
 
 			send(connection, entry);
 			updateCursor(cursor, fields);
@@ -689,18 +696,29 @@ class qulog {
 
 		/**
 		 * Load the rules file again when it was modified. When the new rules cannot be loaded (e.g.
-		 * a syntax error or no 'filter' function), the error is printed once and the previous rules
-		 * are used, until the file is modified again.
+		 * a syntax error or no 'filter' function), the previous rules are used until the file is
+		 * modified again. The error is printed once, and an internal error event is sent to QuLog
+		 * Center, because a change of the rules which does not work is not visible otherwise.
 		 *
 		 * @param rules the filtering rules
+		 * @param connection the connection to the Log Receiver, null in the dry run
 		 */
-		private void reloadRules(final Rules rules) {
+		private void reloadRules(final Rules rules, final LogReceiverConnection connection) throws InterruptedException {
 			try {
 				if (rules.reloadIfModified()) {
 					parent.log(this, "Reloaded rules file " + rulesFilePath);
 				}
 			} catch (final Exception e) {
-				parent.error(this, "Failed to reload rules file " + rulesFilePath + ", the previous rules are used", e);
+
+				final var message = "Failed to reload rules file " + rulesFilePath + ", the previous rules are used";
+
+				parent.error(this, message, e);
+
+				final var datetime = getEventDateTime();
+				final var eventMessage = message + ": " + e.getMessage();
+				final var entry = createInternalEvent(LogLevel.ERROR, TYPE_RULES_RELOAD_FAILED, datetime, eventMessage);
+
+				send(connection, entry);
 			}
 		}
 
@@ -733,8 +751,6 @@ class qulog {
 			if (isOwnEntry(json)) {
 				return null; // warnings of qulog itself must not go back to the rules
 			}
-
-			reloadRules(rules);
 
 			final var result = rules.filter(json);
 
