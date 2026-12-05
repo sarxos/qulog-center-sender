@@ -3329,9 +3329,12 @@ public class qulogTest {
 				""";
 
 			final var frames = sendJournalEntries(tempDir, filterBody, ENTRY);
+			final var eventType = frames.get(0).split(" ")[5];
 
 			assertThat(frames)
-				.isEmpty();
+				.hasSize(1);
+			assertThat(eventType)
+				.isEqualTo(qulog.journal.TYPE_RULES_RESULT_INVALID);
 		}
 
 		@Test
@@ -3342,9 +3345,12 @@ public class qulogTest {
 				""";
 
 			final var frames = sendJournalEntries(tempDir, filterBody, ENTRY);
+			final var eventType = frames.get(0).split(" ")[5];
 
 			assertThat(frames)
-				.isEmpty();
+				.hasSize(1);
+			assertThat(eventType)
+				.isEqualTo(qulog.journal.TYPE_RULES_RESULT_INVALID);
 		}
 
 		@Test
@@ -3355,9 +3361,12 @@ public class qulogTest {
 				""";
 
 			final var frames = sendJournalEntries(tempDir, filterBody, ENTRY);
+			final var eventType = frames.get(0).split(" ")[5];
 
 			assertThat(frames)
-				.isEmpty();
+				.hasSize(1);
+			assertThat(eventType)
+				.isEqualTo(qulog.journal.TYPE_RULES_RESULT_INVALID);
 		}
 
 		@Test
@@ -3404,7 +3413,8 @@ public class qulogTest {
 			assertThat(result.err())
 				.contains("Rules returned an array instead of object or null");
 			assertThat(result.out())
-				.isEmpty();
+				.startsWith("<12>1 ")
+				.contains(" " + qulog.journal.TYPE_RULES_RESULT_INVALID + " ");
 		}
 
 		@Test
@@ -3415,7 +3425,8 @@ public class qulogTest {
 			assertThat(result.err())
 				.contains("Rules returned a function instead of object or null");
 			assertThat(result.out())
-				.isEmpty();
+				.startsWith("<12>1 ")
+				.contains(" " + qulog.journal.TYPE_RULES_RESULT_INVALID + " ");
 		}
 
 		@Test
@@ -3426,7 +3437,8 @@ public class qulogTest {
 			assertThat(result.err())
 				.contains("Rules returned a String object instead of object or null");
 			assertThat(result.out())
-				.isEmpty();
+				.startsWith("<12>1 ")
+				.contains(" " + qulog.journal.TYPE_RULES_RESULT_INVALID + " ");
 		}
 
 		@Test
@@ -3437,7 +3449,8 @@ public class qulogTest {
 			assertThat(result.err())
 				.contains("Rules returned a string instead of object or null");
 			assertThat(result.out())
-				.isEmpty();
+				.startsWith("<12>1 ")
+				.contains(" " + qulog.journal.TYPE_RULES_RESULT_INVALID + " ");
 		}
 
 		@Test
@@ -3448,7 +3461,8 @@ public class qulogTest {
 			assertThat(result.err())
 				.contains("Rules returned a number instead of object or null");
 			assertThat(result.out())
-				.isEmpty();
+				.startsWith("<12>1 ")
+				.contains(" " + qulog.journal.TYPE_RULES_RESULT_INVALID + " ");
 		}
 
 		@Test
@@ -4630,6 +4644,64 @@ public class qulogTest {
 		}
 
 		@Test
+		void test_invalidRulesResultSendsOneInternalEventForManyEntries() throws Exception {
+
+			final var filterBody = """
+				return ['a'];
+				""";
+			final var stdin = """
+				{"MESSAGE":"first"}
+				{"MESSAGE":"second"}
+				{"MESSAGE":"third"}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var event = frames.get(0);
+			final var eventMessage = frameMessage(event);
+			final var eventType = event.split(" ")[5];
+
+			assertThat(frames)
+				.hasSize(1);
+			assertThat(event)
+				.startsWith("<12>1 ");
+			assertThat(eventType)
+				.isEqualTo(qulog.journal.TYPE_RULES_RESULT_INVALID);
+			assertThat(eventMessage)
+				.isEqualTo("Rules returned unexpected result, skipping entry: an array");
+		}
+
+		@Test
+		void test_unknownLevelSendsOneInternalEventForManyEntries() throws Exception {
+
+			final var filterBody = """
+				return {
+				  application: 'App',
+				  level: 'critical',
+				};
+				""";
+			final var stdin = """
+				{"MESSAGE":"first"}
+				{"MESSAGE":"second"}
+				{"MESSAGE":"third"}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var event = frames.get(1);
+			final var eventType = event.split(" ")[5];
+
+			assertThat(frames)
+				.hasSize(4);
+			assertThat(frameMessage(frames.get(0)))
+				.isEqualTo("first");
+			assertThat(eventType)
+				.isEqualTo(qulog.journal.TYPE_UNKNOWN_LEVEL);
+			assertThat(frameMessage(frames.get(2)))
+				.isEqualTo("second");
+			assertThat(frameMessage(frames.get(3)))
+				.isEqualTo("third");
+		}
+
+		@Test
 		void test_firstOccurrenceIsReportedAtOnce() {
 
 			final var limiter = new RepeatedEventLimiter(Duration.ofMinutes(5));
@@ -4718,7 +4790,7 @@ public class qulogTest {
 			final var message = report.toMessage("Failed to process journal entry", "Failed to process %s journal entries");
 
 			assertThat(message)
-				.isEqualTo("Failed to process 12 journal entries in the last 5 min 0 s, the last error: boom");
+				.isEqualTo("Failed to process 12 journal entries in the last 5 min 0 s, the last one: boom");
 		}
 	}
 
@@ -4863,12 +4935,22 @@ public class qulogTest {
 
 			assertThat(result.exitCode())
 				.isZero();
+			final var event = frames.get(1);
+			final var eventMessage = frameMessage(event);
+			final var eventType = event.split(" ")[5];
+
 			assertThat(result.err())
 				.contains("Unknown log level 'critical'");
 			assertThat(frames)
-				.hasSize(1);
+				.hasSize(2);
 			assertThat(frame)
 				.startsWith("<12>1 ");
+			assertThat(event)
+				.startsWith("<12>1 ");
+			assertThat(eventType)
+				.isEqualTo(qulog.journal.TYPE_UNKNOWN_LEVEL);
+			assertThat(eventMessage)
+				.isEqualTo("Unknown log level in rules result, the journal priority is used: critical");
 		}
 
 		@Test

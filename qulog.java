@@ -432,10 +432,23 @@ class qulog {
 		static final String TYPE_ENTRY_FAILED = "qulog-entry-failed";
 
 		/**
-		 * Limits the internal events about journal entries which cannot be processed. An error in
-		 * the rules happens for each matching entry, so the errors are counted between the events.
+		 * The message type of the internal event about the rules result which is not an object
+		 * or null (e.g. an array or a string).
+		 */
+		static final String TYPE_RULES_RESULT_INVALID = "qulog-rules-result-invalid";
+
+		/**
+		 * The message type of the internal event about an unknown log level in the rules result.
+		 */
+		static final String TYPE_UNKNOWN_LEVEL = "qulog-unknown-level";
+
+		/**
+		 * Limit the internal events about problems which happen for each matching journal entry
+		 * (e.g. an error in the rules), so the problems are counted between the events.
 		 */
 		private final RepeatedEventLimiter entryFailures = new RepeatedEventLimiter(RepeatedEventLimiter.DEFAULT_INTERVAL);
+		private final RepeatedEventLimiter invalidResults = new RepeatedEventLimiter(RepeatedEventLimiter.DEFAULT_INTERVAL);
+		private final RepeatedEventLimiter unknownLevels = new RepeatedEventLimiter(RepeatedEventLimiter.DEFAULT_INTERVAL);
 
 		@ParentCommand
 		private qulog parent;
@@ -558,7 +571,7 @@ class qulog {
 						send(connection, entry);
 					}
 
-					sendEntryFailedEvent(connection);
+					sendRepeatedEvents(connection);
 					updateCursor(cursor, json);
 				}
 			} catch (IOException e) {
@@ -724,25 +737,47 @@ class qulog {
 		}
 
 		/**
-		 * Send the internal error event about the journal entries which cannot be processed, when
-		 * the limiter allows it. The first failure is sent at once. The next failures are counted,
-		 * and sent in one event at most once per interval, with the last error. The check is done
-		 * after each journal entry, so the counted failures are sent also when no new failure
-		 * comes.
+		 * Send the internal events about the problems which happen for each matching journal entry
+		 * (e.g. an error in the rules), when the limiters allow it. The first problem is sent at
+		 * once. The next problems are counted, and sent in one event at most once per interval,
+		 * with the last one. The check is done after each journal entry, so the counted problems
+		 * are sent also when no new problem comes.
 		 *
 		 * @param connection the connection to the Log Receiver, null in the dry run
 		 */
-		private void sendEntryFailedEvent(final LogReceiverConnection connection) throws InterruptedException {
+		private void sendRepeatedEvents(final LogReceiverConnection connection) throws InterruptedException {
+			sendRepeatedEvent(connection, entryFailures, LogLevel.ERROR, TYPE_ENTRY_FAILED,
+				"Failed to process journal entry",
+				"Failed to process %s journal entries");
+			sendRepeatedEvent(connection, invalidResults, LogLevel.WARNING, TYPE_RULES_RESULT_INVALID,
+				"Rules returned unexpected result, skipping entry",
+				"Rules returned unexpected result for %s journal entries");
+			sendRepeatedEvent(connection, unknownLevels, LogLevel.WARNING, TYPE_UNKNOWN_LEVEL,
+				"Unknown log level in rules result, the journal priority is used",
+				"Unknown log level in rules result for %s journal entries");
+		}
 
-			final var report = entryFailures.poll(Instant.now());
+		/**
+		 * Send the internal event about the counted problems, when the limiter allows it.
+		 *
+		 * @param connection the connection to the Log Receiver, null in the dry run
+		 * @param limiter the limiter which counts the problems
+		 * @param level the log level of the event
+		 * @param messageType the type of the problem
+		 * @param singleText the description of one problem
+		 * @param manyText the description of many problems, with the count in %s
+		 */
+		private void sendRepeatedEvent(final LogReceiverConnection connection, final RepeatedEventLimiter limiter, final LogLevel level, final String messageType, final String singleText, final String manyText) throws InterruptedException {
+
+			final var report = limiter.poll(Instant.now());
 
 			if (report.isPresent()) {
 
 				final var datetime = getEventDateTime();
 				final var message = report
 					.get()
-					.toMessage("Failed to process journal entry", "Failed to process %s journal entries");
-				final var entry = createInternalEvent(LogLevel.ERROR, TYPE_ENTRY_FAILED, datetime, message);
+					.toMessage(singleText, manyText);
+				final var entry = createInternalEvent(level, messageType, datetime, message);
 
 				send(connection, entry);
 			}
@@ -879,7 +914,7 @@ class qulog {
 			if (result.isNull()) {
 				result
 					.getUnexpectedType()
-					.ifPresent(type -> parent.warn(this, "Rules returned " + type + " instead of object or null, skipping entry"));
+					.ifPresent(this::warnInvalidResult);
 				return null; // no action
 			}
 
@@ -1061,9 +1096,18 @@ class qulog {
 
 			if (name.isPresent() && level.isEmpty()) {
 				parent.warn(this, "Unknown log level '" + name.get() + "' in rules result, the journal priority is used");
+				unknownLevels.add(name.get());
 			}
 
 			return level;
+		}
+
+		/**
+		 * @param type the type of the rules result, which is not an object or null
+		 */
+		private void warnInvalidResult(final String type) {
+			parent.warn(this, "Rules returned " + type + " instead of object or null, skipping entry");
+			invalidResults.add(type);
 		}
 
 		private static Optional<LogLevel> getLogLevelFromJournalPriority(final Map<String, Object> json) {
@@ -2179,7 +2223,7 @@ class RepeatedEventLimiter {
 				.map(value -> " in the last " + qulog.formatDuration(value))
 				.orElse("");
 
-			return countText + periodText + ", the last error: " + lastMessage;
+			return countText + periodText + ", the last one: " + lastMessage;
 		}
 	}
 
