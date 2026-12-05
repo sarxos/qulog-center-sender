@@ -393,6 +393,11 @@ class qulog {
 		private static final JsonFactory JSON_FACTORY = new JsonFactory();
 		private static final UserIdMapper USER_ID_MAPPER = new UserIdMapper();
 
+		/**
+		 * The systemd unit of the qulog service (see systemd/qulog.service).
+		 */
+		static final String OWN_UNIT = "qulog.service";
+
 		@ParentCommand
 		private qulog parent;
 
@@ -628,6 +633,10 @@ class qulog {
 				return null;
 			}
 
+			if (isOwnEntry(json)) {
+				return null; // warnings of qulog itself must not go back to the rules
+			}
+
 			reloadRules(rules);
 
 			final var result = rules.filter(json);
@@ -724,6 +733,20 @@ class qulog {
 				.filter(not(String::isEmpty))
 				.map(LogEntry::toMessageType)
 				.orElseGet(() -> LogEntry.getDefaultMessageType(application, category));
+		}
+
+		/**
+		 * Check that the journal entry comes from the qulog service itself. The service writes its
+		 * warnings and errors to the journal, which it also reads. Without this check, its own
+		 * messages would be sent as usual log entries, and a warning which comes for each entry
+		 * (e.g. about a wrong rules result) would create a new entry, which creates a new warning,
+		 * without end.
+		 *
+		 * @param json the journal entry
+		 * @return True when the entry comes from the qulog service.
+		 */
+		static boolean isOwnEntry(final Map<String, Object> json) {
+			return OWN_UNIT.equals(json.get("_SYSTEMD_UNIT"));
 		}
 
 		private static String getJournalLogMessage(final Map<String, Object> json) {

@@ -4153,6 +4153,86 @@ public class qulogTest {
 	}
 
 	@Nested
+	class OwnEntries {
+
+		static final String FILTER_BODY = """
+			return {
+			  application: 'App',
+			};
+			""";
+
+		@TempDir
+		Path tempDir;
+
+		@Test
+		void test_entriesOfQulogServiceAreIgnored() throws Exception {
+
+			final var stdin = """
+				{"MESSAGE": "own warning", "_SYSTEMD_UNIT": "qulog.service"}
+				{"MESSAGE": "other entry", "_SYSTEMD_UNIT": "ssh.service"}
+				{"MESSAGE": "entry without unit"}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, FILTER_BODY, stdin);
+			final var first = frameMessage(frames.get(0));
+			final var second = frameMessage(frames.get(1));
+
+			assertThat(frames)
+				.hasSize(2);
+			assertThat(first)
+				.isEqualTo("other entry");
+			assertThat(second)
+				.isEqualTo("entry without unit");
+		}
+
+		@Test
+		void test_ownEntriesDoNotCreateNewWarnings() throws Exception {
+
+			final var rulesFile = tempDir.resolve("rules.js");
+			Files.writeString(rulesFile, """
+				function filter() {
+				  return ['wrong result'];
+				}
+				""");
+
+			final var stdin = """
+				{"MESSAGE": "own warning", "_SYSTEMD_UNIT": "qulog.service"}
+				""";
+
+			final var result = executeWithStdin(stdin,
+				"journal",
+				"-s", "Test",
+				"-h", "127.0.0.1",
+				"--mac", "AA:BB:CC:DD:EE:FF",
+				"-r", rulesFile.toString(),
+				"--dry-run");
+
+			assertThat(result.exitCode())
+				.isZero();
+			assertThat(result.err())
+				.isEmpty();
+			assertThat(result.out())
+				.isEmpty();
+		}
+
+		@Test
+		void test_cursorIsSavedForOwnEntry() throws Exception {
+
+			final var cursorFile = tempDir.resolve("journal.cursor");
+			final var stdin = """
+				{"MESSAGE": "own warning", "_SYSTEMD_UNIT": "qulog.service", "__CURSOR": "own-cursor"}
+				""";
+
+			sendJournalEntries(tempDir, FILTER_BODY, stdin, "--cursor-file", cursorFile.toString());
+
+			final var cursor = Files.readString(cursorFile);
+
+			assertThat(cursor)
+				.isEqualTo("own-cursor");
+		}
+	}
+
+	@Nested
 	class LogLevelOrder {
 
 		static final String RULES_WITH_LEVEL = """
