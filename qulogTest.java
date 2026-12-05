@@ -20,6 +20,7 @@ import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.io.StringReader;
 import java.io.StringWriter;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -4008,6 +4009,146 @@ public class qulogTest {
 
 			assertThat(mac)
 				.isEqualTo("aa:bb:cc:dd:ee:ff");
+		}
+	}
+
+	@Nested
+	class JournalLines {
+
+		/**
+		 * The read lines and the lengths of the skipped lines.
+		 */
+		record Lines(List<String> lines, List<Long> skipped) {}
+
+		/**
+		 * Read all lines with the given maximum line length.
+		 *
+		 * @return The read lines and the lengths of the skipped lines.
+		 */
+		Lines readAll(final String input, final int maxLength) throws IOException {
+
+			final var skipped = new ArrayList<Long>();
+			final var lines = new ArrayList<String>();
+
+			try (final var reader = new JournalLineReader(new StringReader(input), maxLength, skipped::add)) {
+				for (var line = reader.readLine(); line != null; line = reader.readLine()) {
+					lines.add(line);
+				}
+			}
+
+			return new Lines(lines, skipped);
+		}
+
+		@Test
+		void test_linesAreRead() throws Exception {
+
+			final var result = readAll("first\nsecond\r\n\nlast", 100);
+			final var lines = result.lines();
+			final var skipped = result.skipped();
+
+			assertThat(lines)
+				.containsExactly("first", "second", "", "last");
+			assertThat(skipped)
+				.isEmpty();
+		}
+
+		@Test
+		void test_tooLongLineIsSkipped() throws Exception {
+
+			final var result = readAll("short\n" + "x".repeat(11) + "\nnext\n", 10);
+			final var lines = result.lines();
+			final var skipped = result.skipped();
+
+			assertThat(lines)
+				.containsExactly("short", "next");
+			assertThat(skipped)
+				.containsExactly(11L);
+		}
+
+		@Test
+		void test_lineOfMaximumLengthIsRead() throws Exception {
+
+			final var result = readAll("x".repeat(10) + "\n", 10);
+			final var lines = result.lines();
+
+			assertThat(lines)
+				.containsExactly("x".repeat(10));
+		}
+
+		@Test
+		void test_tooLongLineLongerThanBufferIsSkipped() throws Exception {
+
+			final var longLine = "y".repeat(100_000);
+			final var result = readAll("a\n" + longLine + "\nb\n", 1000);
+			final var lines = result.lines();
+			final var skipped = result.skipped();
+
+			assertThat(lines)
+				.containsExactly("a", "b");
+			assertThat(skipped)
+				.containsExactly(100_000L);
+		}
+
+		@Test
+		void test_tooLongLastLineWithoutLineBreakIsSkipped() throws Exception {
+
+			final var result = readAll("a\n" + "z".repeat(20), 10);
+			final var lines = result.lines();
+			final var skipped = result.skipped();
+
+			assertThat(lines)
+				.containsExactly("a");
+			assertThat(skipped)
+				.containsExactly(20L);
+		}
+
+		@Test
+		void test_emptyInputHasNoLines() throws Exception {
+
+			final var result = readAll("", 10);
+			final var lines = result.lines();
+
+			assertThat(lines)
+				.isEmpty();
+		}
+
+		@Test
+		void test_journalSkipsTooLongEntryWithWarning() throws Exception {
+
+			final var rulesFile = Files.createTempFile("rules", ".js");
+			Files.writeString(rulesFile, """
+				function filter() {
+				  return {
+				    application: 'App',
+				  };
+				}
+				""");
+
+			final var longMessage = "x".repeat(JournalLineReader.MAX_LINE_LENGTH);
+			final var tooLong = "{\"MESSAGE\":\"" + longMessage + "\"}";
+			final var stdin = tooLong + "\n{\"MESSAGE\":\"after\"}\n";
+
+			final var result = executeWithStdin(stdin,
+				"journal",
+				"-s", "Test",
+				"-h", "127.0.0.1",
+				"--mac", "AA:BB:CC:DD:EE:FF",
+				"-r", rulesFile.toString(),
+				"--dry-run");
+
+			Files.delete(rulesFile);
+
+			final var frames = result.out().lines().toList();
+			final var message = frameMessage(frames.get(0));
+
+			assertThat(result.exitCode())
+				.isZero();
+			assertThat(result.err())
+				.contains("is longer than " + JournalLineReader.MAX_LINE_LENGTH + ", skipping entry");
+			assertThat(frames)
+				.hasSize(1);
+			assertThat(message)
+				.isEqualTo("after");
 		}
 	}
 

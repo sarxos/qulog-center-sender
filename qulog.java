@@ -38,6 +38,7 @@ import java.io.FileReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.Reader;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -68,6 +69,7 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
 import java.util.zip.CRC32;
@@ -492,7 +494,7 @@ class qulog {
 				final var rules = new Rules(rulesFilePath);
 				final var connection = createConnection();
 				final var cursor = createCursor();
-				final var stdin = reader(System.in)) {
+				final var stdin = new JournalLineReader(System.in, JournalLineReader.MAX_LINE_LENGTH, this::warnTooLongLine)) {
 
 				parent.log(this, "Loaded rules file " + rulesFilePath);
 
@@ -516,6 +518,15 @@ class qulog {
 			} catch (InterruptedException e) {
 				Thread.currentThread().interrupt(); // stopped while waiting for the Log Receiver
 			}
+		}
+
+		/**
+		 * Print the warning about the journal entry which is skipped because it is too long.
+		 *
+		 * @param length the number of characters in the skipped line
+		 */
+		private void warnTooLongLine(final long length) {
+			parent.warn(this, "Journal entry with " + length + " characters is longer than " + JournalLineReader.MAX_LINE_LENGTH + ", skipping entry");
 		}
 
 		/**
@@ -1834,6 +1845,145 @@ class MacAddressDetectionException extends SocketException {
 		super("""
 			Cannot detect MAC address of the network interface with address %s. Use \
 			the --mac option to set it.""".formatted(address));
+	}
+}
+
+/**
+ * Reads the journal entries line by line, the same as {@link BufferedReader#readLine()}, but keeps
+ * at most the given number of characters of one line in memory. A longer line (e.g. an entry with
+ * a very large field) is read to its end and skipped, so it cannot use all the heap and stop the
+ * journal command with an OutOfMemoryError. Lines end with a line feed, and a carriage return
+ * before it is removed.
+ */
+class JournalLineReader implements AutoCloseable {
+
+	/**
+	 * Maximum number of characters of one journal entry. journalctl writes fields longer than 4096
+	 * bytes as null (without the --all option), so a usual entry is much shorter.
+	 */
+	static final int MAX_LINE_LENGTH = 1024 * 1024;
+
+	private final Reader reader;
+	private final int maxLength;
+	private final LongConsumer onTooLongLine;
+	private final char[] buffer = new char[8192];
+	private int position;
+	private int limit;
+
+	/**
+	 * @param input the journal entries, one per line, in UTF-8
+	 * @param maxLength the maximum number of characters of one line
+	 * @param onTooLongLine called with the length of each skipped line
+	 */
+	JournalLineReader(final InputStream input, final int maxLength, final LongConsumer onTooLongLine) {
+		this(new InputStreamReader(input, UTF_8), maxLength, onTooLongLine);
+	}
+
+	/**
+	 * @param reader the journal entries, one per line
+	 * @param maxLength the maximum number of characters of one line
+	 * @param onTooLongLine called with the length of each skipped line
+	 */
+	JournalLineReader(final Reader reader, final int maxLength, final LongConsumer onTooLongLine) {
+		this.reader = reader;
+		this.maxLength = maxLength;
+		this.onTooLongLine = onTooLongLine;
+	}
+
+	/**
+	 * Read the next line which is not too long. Too long lines are skipped.
+	 *
+	 * @return The line without the line break, or null at the end of input.
+	 */
+	String readLine() throws IOException {
+
+		final var line = new StringBuilder();
+		var length = 0L;
+		var hasData = false;
+
+		while (true) {
+
+			if (position == limit && !fill()) {
+				break; // end of input
+			}
+
+			hasData = true;
+
+			final var start = position;
+
+			while (position < limit && buffer[position] != '\n') {
+				position++;
+			}
+
+			final var count = position - start;
+
+			length += count;
+
+			if (length <= maxLength) {
+				line.append(buffer, start, count);
+			} else {
+				line.setLength(0); // the line is too long, so its text is not kept
+			}
+
+			if (position < limit) {
+
+				position++; // the line feed
+
+				if (length > maxLength) {
+					onTooLongLine.accept(length);
+					line.setLength(0);
+					length = 0;
+					hasData = false;
+					continue;
+				}
+
+				return withoutCarriageReturn(line);
+			}
+		}
+
+		if (!hasData) {
+			return null; // nothing more to read
+		}
+
+		if (length > maxLength) {
+			onTooLongLine.accept(length);
+			return null; // the last line is too long and has no line break
+		}
+
+		return withoutCarriageReturn(line);
+	}
+
+	/**
+	 * @return True when more characters were read, false at the end of input.
+	 */
+	private boolean fill() throws IOException {
+
+		final var count = reader.read(buffer);
+
+		if (count <= 0) {
+			return false;
+		}
+
+		position = 0;
+		limit = count;
+
+		return true;
+	}
+
+	private static String withoutCarriageReturn(final StringBuilder line) {
+
+		final var length = line.length();
+
+		if (length > 0 && line.charAt(length - 1) == '\r') {
+			line.setLength(length - 1);
+		}
+
+		return line.toString();
+	}
+
+	@Override
+	public void close() throws IOException {
+		reader.close();
 	}
 }
 
