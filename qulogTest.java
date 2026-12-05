@@ -133,6 +133,7 @@ public class qulogTest {
 		private static final int ACCEPT_TIMEOUT_MS = 100;
 
 		private volatile boolean closing;
+		private volatile Socket connection;
 
 		private final ServerSocket server;
 		private final boolean closeAfterFrame;
@@ -223,6 +224,8 @@ public class qulogTest {
 					return; // server socket closed
 				}
 
+				connection = socket;
+
 				try (socket; final var in = qulog.reader(socket.getInputStream())) {
 					receiveFrames(in);
 				} catch (IOException e) {
@@ -258,6 +261,24 @@ public class qulogTest {
 			closing = true;
 			thread.join();
 			server.close();
+		}
+
+		/**
+		 * Stop at once, also when a client keeps its connection open, the same as the real Log
+		 * Receiver which is stopped. The frames which were received before are kept.
+		 */
+		void stop() throws Exception {
+
+			closing = true;
+			server.close();
+
+			final var socket = connection;
+
+			if (socket != null) {
+				socket.close();
+			}
+
+			thread.join();
 		}
 	}
 
@@ -4436,6 +4457,135 @@ public class qulogTest {
 				.startsWith("<11>1 ")
 				.contains(" " + qulog.journal.TYPE_RULES_LOAD_FAILED + " ")
 				.contains("Failed to load rules file " + rulesFile);
+		}
+	}
+
+	@Nested
+	class LogReceiverBackEvent {
+
+		@TempDir
+		Path tempDir;
+
+		/**
+		 * The Log Receiver stops after the first entry is delivered, and starts again on the same
+		 * port a while after the second entry is given.
+		 */
+		@Test
+		@Timeout(30)
+		void test_logReceiverBackSendsInternalEventAfterEntry() throws Exception {
+
+			final var rulesFile = tempDir.resolve("rules.js");
+
+			Files.writeString(rulesFile, """
+				function filter() {
+				  return {
+				    application: 'App',
+				  };
+				}
+				""");
+
+			final var firstReceiver = new LogReceiver();
+			final var port = firstReceiver.port();
+			final var secondReceiver = new AtomicReference<LogReceiver>();
+			final var stdin = new PipedOutputStream();
+			final var input = new PipedInputStream(stdin);
+			final var originalStdin = System.in;
+
+			final var writer = new Thread(() -> {
+				try (stdin) {
+					stdin.write("{\"MESSAGE\":\"first\"}\n".getBytes(UTF_8));
+					stdin.flush();
+
+					while (firstReceiver.frames().isEmpty()) {
+						Thread.sleep(50);
+					}
+
+					firstReceiver.stop();
+
+					stdin.write("{\"MESSAGE\":\"second\"}\n".getBytes(UTF_8));
+					stdin.flush();
+
+					Thread.sleep(1500);
+
+					secondReceiver.set(new LogReceiver(port, false));
+				} catch (Exception e) {
+					throw new RuntimeException(e);
+				}
+			});
+
+			System.setIn(input);
+
+			final Result result;
+
+			try {
+				writer.start();
+				result = execute(
+					"journal",
+					"-s", "Test",
+					"-h", "127.0.0.1",
+					"-p", Integer.toString(port),
+					"--mac", "AA:BB:CC:DD:EE:FF",
+					"-r", rulesFile.toString());
+				writer.join();
+			} finally {
+				System.setIn(originalStdin);
+			}
+
+			secondReceiver.get().close();
+
+			final var firstFrames = firstReceiver.frames();
+			final var secondFrames = secondReceiver.get().frames();
+			final var second = frameMessage(secondFrames.get(0));
+			final var event = secondFrames.get(1);
+			final var eventMessage = frameMessage(event);
+			final var eventType = event.split(" ")[5];
+
+			assertThat(result.exitCode())
+				.isZero();
+			assertThat(result.err())
+				.contains("Log Receiver is not available, waiting until it is back")
+				.contains("Log Receiver is available again after ");
+			assertThat(firstFrames)
+				.hasSize(1);
+			assertThat(secondFrames)
+				.hasSize(2);
+			assertThat(second)
+				.isEqualTo("second");
+			assertThat(event)
+				.startsWith("<12>1 ");
+			assertThat(eventType)
+				.isEqualTo(qulog.journal.TYPE_LOG_RECEIVER_BACK);
+			assertThat(eventMessage)
+				.startsWith("Log Receiver is available again after ")
+				.contains(" s, log entry delivered after ")
+				.endsWith(" failed attempts");
+		}
+
+		@Test
+		void test_formatDurationShowsOnlySecondsBelowMinute() {
+
+			final var text = qulog.formatDuration(Duration.ofMillis(5900));
+
+			assertThat(text)
+				.isEqualTo("5 s");
+		}
+
+		@Test
+		void test_formatDurationShowsMinutesAndSeconds() {
+
+			final var text = qulog.formatDuration(Duration.ofSeconds(12 * 60));
+
+			assertThat(text)
+				.isEqualTo("12 min 0 s");
+		}
+
+		@Test
+		void test_formatDurationShowsHoursMinutesAndSeconds() {
+
+			final var text = qulog.formatDuration(Duration.ofSeconds(26 * 3600 + 5));
+
+			assertThat(text)
+				.isEqualTo("26 h 0 min 5 s");
 		}
 	}
 

@@ -419,6 +419,12 @@ class qulog {
 		 */
 		static final String TYPE_RULES_LOAD_FAILED = "qulog-rules-load-failed";
 
+		/**
+		 * The message type of the internal event about the Log Receiver which is available again
+		 * after it was not available when a log entry was sent.
+		 */
+		static final String TYPE_LOG_RECEIVER_BACK = "qulog-log-receiver-back";
+
 		@ParentCommand
 		private qulog parent;
 
@@ -779,13 +785,42 @@ class qulog {
 
 			parent.log(this, () -> "Sending syslog payload: " + entry.toLogString());
 
-			final var failures = connection.sendUntilDelivered(entry, e -> {
-				parent.error(this, "Log Receiver is not available, waiting until it is back", e);
-			});
+			final var startTime = Instant.now();
+			final var failures = connection.sendUntilDelivered(entry, this::logLogReceiverNotAvailable);
 
 			if (failures > 0) {
-				parent.warn(this, "Log Receiver is available again, log entry delivered after " + failures + " failed attempts");
+
+				final var outage = Duration.between(startTime, Instant.now());
+				final var outageText = qulog.formatDuration(outage);
+				final var message = "Log Receiver is available again after " + outageText + ", log entry delivered after " + failures + " failed attempts";
+
+				parent.warn(this, message);
+
+				sendLogReceiverBackEvent(connection, message);
 			}
+		}
+
+		/**
+		 * Send the internal warning event about the Log Receiver which is available again. Log
+		 * entries cannot be sent while the Log Receiver is not available, so the event shows the
+		 * gap in the logs in QuLog Center. When the Log Receiver is not available again, the
+		 * event waits the same as a log entry, but no other event is sent about it.
+		 *
+		 * @param connection the connection to the Log Receiver
+		 * @param message the description of the outage
+		 */
+		private void sendLogReceiverBackEvent(final LogReceiverConnection connection, final String message) throws InterruptedException {
+
+			final var datetime = getEventDateTime();
+			final var event = createInternalEvent(LogLevel.WARNING, TYPE_LOG_RECEIVER_BACK, datetime, message);
+
+			parent.log(this, () -> "Sending syslog payload: " + event.toLogString());
+
+			connection.sendUntilDelivered(event, this::logLogReceiverNotAvailable);
+		}
+
+		private void logLogReceiverNotAvailable(final IOException e) {
+			parent.error(this, "Log Receiver is not available, waiting until it is back", e);
 		}
 
 		private LogEntry createLogEntry(final Rules rules, final Map<String, Object> json) throws IOException {
@@ -1629,6 +1664,33 @@ class qulog {
 		}
 
 		err.flush();
+	}
+
+	/**
+	 * Format the duration for people, e.g. "1 h 2 min 5 s". The parts which are zero at the
+	 * beginning are not shown, and the milliseconds are ignored.
+	 *
+	 * @param duration the duration
+	 * @return The formatted duration.
+	 */
+	static String formatDuration(final Duration duration) {
+
+		final var hours = duration.toHours();
+		final var minutes = duration.toMinutesPart();
+		final var seconds = duration.toSecondsPart();
+		final var text = new StringJoiner(" ");
+
+		if (hours > 0) {
+			text.add(hours + " h");
+		}
+
+		if (hours > 0 || minutes > 0) {
+			text.add(minutes + " min");
+		}
+
+		text.add(seconds + " s");
+
+		return text.toString();
 	}
 
 	static OffsetDateTime getEventDateTime() {
