@@ -1375,11 +1375,15 @@ public class qulogTest {
 				.contains("rule failed");
 			final var frames = receiver.frames();
 
+			final var eventType = frames.get(1).split(" ")[5];
+
 			assertThat(frames)
-				.hasSize(2);
+				.hasSize(3);
 			assertThat(frames.get(0))
 				.endsWith("] first\n");
-			assertThat(frames.get(1))
+			assertThat(eventType)
+				.isEqualTo(qulog.journal.TYPE_ENTRY_FAILED);
+			assertThat(frames.get(2))
 				.endsWith("] third\n");
 		}
 
@@ -4586,6 +4590,135 @@ public class qulogTest {
 
 			assertThat(text)
 				.isEqualTo("26 h 0 min 5 s");
+		}
+	}
+
+	@Nested
+	class EntryFailedEvent {
+
+		static final Instant START = Instant.parse("2026-12-05T10:00:00Z");
+
+		@TempDir
+		Path tempDir;
+
+		@Test
+		void test_rulesExceptionSendsOneInternalEventForManyEntries() throws Exception {
+
+			final var filterBody = """
+				throw new Error('boom ' + $LOG.MESSAGE);
+				""";
+			final var stdin = """
+				{"MESSAGE":"first"}
+				{"MESSAGE":"second"}
+				{"MESSAGE":"third"}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin);
+			final var event = frames.get(0);
+			final var eventMessage = frameMessage(event);
+			final var eventType = event.split(" ")[5];
+
+			assertThat(frames)
+				.hasSize(1);
+			assertThat(event)
+				.startsWith("<11>1 ");
+			assertThat(eventType)
+				.isEqualTo(qulog.journal.TYPE_ENTRY_FAILED);
+			assertThat(eventMessage)
+				.startsWith("Failed to process journal entry: ")
+				.contains("boom first");
+		}
+
+		@Test
+		void test_firstOccurrenceIsReportedAtOnce() {
+
+			final var limiter = new RepeatedEventLimiter(Duration.ofMinutes(5));
+
+			limiter.add("error 1");
+
+			final var report = limiter.poll(START);
+
+			assertThat(report)
+				.contains(new RepeatedEventLimiter.Report(1, null, "error 1"));
+		}
+
+		@Test
+		void test_nothingIsReportedWithoutOccurrences() {
+
+			final var limiter = new RepeatedEventLimiter(Duration.ofMinutes(5));
+
+			final var report = limiter.poll(START);
+
+			assertThat(report)
+				.isEmpty();
+		}
+
+		@Test
+		void test_nextOccurrencesWaitForInterval() {
+
+			final var limiter = new RepeatedEventLimiter(Duration.ofMinutes(5));
+
+			limiter.add("error 1");
+			limiter.poll(START);
+			limiter.add("error 2");
+
+			final var report = limiter.poll(START.plus(Duration.ofMinutes(4)));
+
+			assertThat(report)
+				.isEmpty();
+		}
+
+		@Test
+		void test_nextOccurrencesAreReportedTogetherAfterInterval() {
+
+			final var limiter = new RepeatedEventLimiter(Duration.ofMinutes(5));
+
+			limiter.add("error 1");
+			limiter.poll(START);
+			limiter.add("error 2");
+			limiter.poll(START.plus(Duration.ofMinutes(1)));
+			limiter.add("error 3");
+
+			final var report = limiter.poll(START.plus(Duration.ofMinutes(5)));
+
+			assertThat(report)
+				.contains(new RepeatedEventLimiter.Report(2, Duration.ofMinutes(5), "error 3"));
+		}
+
+		@Test
+		void test_reportedOccurrencesAreNotReportedAgain() {
+
+			final var limiter = new RepeatedEventLimiter(Duration.ofMinutes(5));
+
+			limiter.add("error 1");
+			limiter.poll(START);
+
+			final var report = limiter.poll(START.plus(Duration.ofMinutes(10)));
+
+			assertThat(report)
+				.isEmpty();
+		}
+
+		@Test
+		void test_messageOfOneOccurrenceHasError() {
+
+			final var report = new RepeatedEventLimiter.Report(1, Duration.ofMinutes(7), "boom");
+
+			final var message = report.toMessage("Failed to process journal entry", "Failed to process %s journal entries");
+
+			assertThat(message)
+				.isEqualTo("Failed to process journal entry: boom");
+		}
+
+		@Test
+		void test_messageOfManyOccurrencesHasCountPeriodAndLastError() {
+
+			final var report = new RepeatedEventLimiter.Report(12, Duration.ofMinutes(5), "boom");
+
+			final var message = report.toMessage("Failed to process journal entry", "Failed to process %s journal entries");
+
+			assertThat(message)
+				.isEqualTo("Failed to process 12 journal entries in the last 5 min 0 s, the last error: boom");
 		}
 	}
 

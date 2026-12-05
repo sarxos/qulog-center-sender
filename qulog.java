@@ -425,6 +425,18 @@ class qulog {
 		 */
 		static final String TYPE_LOG_RECEIVER_BACK = "qulog-log-receiver-back";
 
+		/**
+		 * The message type of the internal event about journal entries which cannot be processed,
+		 * usually because of an exception in the rules.
+		 */
+		static final String TYPE_ENTRY_FAILED = "qulog-entry-failed";
+
+		/**
+		 * Limits the internal events about journal entries which cannot be processed. An error in
+		 * the rules happens for each matching entry, so the errors are counted between the events.
+		 */
+		private final RepeatedEventLimiter entryFailures = new RepeatedEventLimiter(RepeatedEventLimiter.DEFAULT_INTERVAL);
+
 		@ParentCommand
 		private qulog parent;
 
@@ -546,6 +558,7 @@ class qulog {
 						send(connection, entry);
 					}
 
+					sendEntryFailedEvent(connection);
 					updateCursor(cursor, json);
 				}
 			} catch (IOException e) {
@@ -705,7 +718,33 @@ class qulog {
 				return createLogEntry(rules, json);
 			} catch (Exception e) {
 				parent.error(this, "Failed to process journal entry", e);
+				entryFailures.add(String.valueOf(e.getMessage()));
 				return null;
+			}
+		}
+
+		/**
+		 * Send the internal error event about the journal entries which cannot be processed, when
+		 * the limiter allows it. The first failure is sent at once. The next failures are counted,
+		 * and sent in one event at most once per interval, with the last error. The check is done
+		 * after each journal entry, so the counted failures are sent also when no new failure
+		 * comes.
+		 *
+		 * @param connection the connection to the Log Receiver, null in the dry run
+		 */
+		private void sendEntryFailedEvent(final LogReceiverConnection connection) throws InterruptedException {
+
+			final var report = entryFailures.poll(Instant.now());
+
+			if (report.isPresent()) {
+
+				final var datetime = getEventDateTime();
+				final var message = report
+					.get()
+					.toMessage("Failed to process journal entry", "Failed to process %s journal entries");
+				final var entry = createInternalEvent(LogLevel.ERROR, TYPE_ENTRY_FAILED, datetime, message);
+
+				send(connection, entry);
 			}
 		}
 
@@ -2103,6 +2142,96 @@ class MacAddressDetectionException extends SocketException {
  * @param isTooLong true when the line is too long and only its beginning is kept
  */
 record JournalLine(String text, long length, boolean isTooLong) {}
+
+/**
+ * Limits the internal events about a problem which can happen very often (e.g. an error in the
+ * rules, which happens for each matching journal entry). The first occurrence is reported at once.
+ * The next occurrences are counted, and reported together at most once per interval, with the
+ * message of the last one.
+ */
+class RepeatedEventLimiter {
+
+	static final Duration DEFAULT_INTERVAL = Duration.ofMinutes(5);
+
+	/**
+	 * The occurrences which are reported in one event.
+	 *
+	 * @param count the number of occurrences
+	 * @param period the time since the previous event, null for the first event
+	 * @param lastMessage the message of the last occurrence
+	 */
+	record Report(int count, Duration period, String lastMessage) {
+
+		/**
+		 * @param singleText the text for one occurrence
+		 * @param manyText the format for many occurrences, with the count in %s
+		 * @return The message of the event.
+		 */
+		String toMessage(final String singleText, final String manyText) {
+
+			if (count == 1) {
+				return singleText + ": " + lastMessage;
+			}
+
+			final var countText = manyText.formatted(count);
+			final var periodText = Optional
+				.ofNullable(period)
+				.map(value -> " in the last " + qulog.formatDuration(value))
+				.orElse("");
+
+			return countText + periodText + ", the last error: " + lastMessage;
+		}
+	}
+
+	private final Duration interval;
+	private Instant lastEventTime;
+	private int count;
+	private String lastMessage;
+
+	RepeatedEventLimiter(final Duration interval) {
+		this.interval = interval;
+	}
+
+	/**
+	 * Count the occurrence of the problem.
+	 *
+	 * @param message the description of the occurrence
+	 */
+	void add(final String message) {
+		count++;
+		lastMessage = message;
+	}
+
+	/**
+	 * Get the occurrences to report now. They are reported when there is at least one, and the
+	 * interval passed since the previous event, or there was no event yet.
+	 *
+	 * @param now the current time
+	 * @return The occurrences to report, or empty when there is nothing to report now.
+	 */
+	Optional<Report> poll(final Instant now) {
+
+		if (count == 0) {
+			return Optional.empty(); // nothing happened since the previous event
+		}
+
+		final var period = Optional
+			.ofNullable(lastEventTime)
+			.map(time -> Duration.between(time, now))
+			.orElse(null);
+
+		if (period != null && period.compareTo(interval) < 0) {
+			return Optional.empty(); // too early for the next event
+		}
+
+		final var report = new Report(count, period, lastMessage);
+
+		count = 0;
+		lastEventTime = now;
+
+		return Optional.of(report);
+	}
+}
 
 /**
  * Reads the journal entries line by line, the same as {@link BufferedReader#readLine()}, but keeps
