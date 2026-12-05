@@ -414,6 +414,11 @@ class qulog {
 		 */
 		static final String TYPE_RULES_RELOAD_FAILED = "qulog-rules-reload-failed";
 
+		/**
+		 * The message type of the internal event about rules which cannot be loaded at the start.
+		 */
+		static final String TYPE_RULES_LOAD_FAILED = "qulog-rules-load-failed";
+
 		@ParentCommand
 		private qulog parent;
 
@@ -512,7 +517,7 @@ class qulog {
 			JournalLine line;
 
 			try (
-				final var rules = new Rules(rulesFilePath);
+				final var rules = loadRules();
 				final var connection = createConnection();
 				final var cursor = createCursor();
 				final var stdin = new JournalLineReader(System.in, JournalLineReader.MAX_LINE_LENGTH)) {
@@ -541,6 +546,49 @@ class qulog {
 				throw new RuntimeException(e);
 			} catch (InterruptedException e) {
 				Thread.currentThread().interrupt(); // stopped while waiting for the Log Receiver
+			}
+		}
+
+		/**
+		 * Load the rules file at the start. When the rules cannot be loaded (e.g. a syntax error
+		 * or no 'filter' function), the journal command stops, and an internal error event is
+		 * sent to QuLog Center first, because the service which does not start is not visible
+		 * there otherwise. systemd starts the service again at most a few times, so only a few
+		 * events are sent.
+		 *
+		 * @return The loaded rules.
+		 * @throws IOException when the rules file cannot be read
+		 */
+		private Rules loadRules() throws IOException {
+			try {
+				return new Rules(rulesFilePath);
+			} catch (final IOException | RuntimeException e) {
+				sendRulesLoadFailedEvent(e);
+				throw e;
+			}
+		}
+
+		/**
+		 * Send the internal event about rules which cannot be loaded at the start. The init
+		 * checked that the Log Receiver is available, so the event is sent once, without waiting.
+		 * When it cannot be sent, a warning is printed, and the command stops as usual.
+		 *
+		 * @param e the error of the rules
+		 */
+		private void sendRulesLoadFailedEvent(final Exception e) {
+
+			final var datetime = getEventDateTime();
+			final var eventMessage = "Failed to load rules file " + rulesFilePath + ": " + e.getMessage();
+			final var entry = createInternalEvent(LogLevel.ERROR, TYPE_RULES_LOAD_FAILED, datetime, eventMessage);
+
+			if (isDryRun) {
+				print(entry);
+			} else {
+				try (final var connection = createConnection()) {
+					connection.send(entry);
+				} catch (final IOException sendError) {
+					parent.warn(this, "Failed to send event about rules file which cannot be loaded: " + sendError.getMessage());
+				}
 			}
 		}
 

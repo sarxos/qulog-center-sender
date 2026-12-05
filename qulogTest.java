@@ -4373,6 +4373,73 @@ public class qulogTest {
 	}
 
 	@Nested
+	class RulesLoadEvent {
+
+		@TempDir
+		Path tempDir;
+
+		@Test
+		void test_failedLoadAtStartSendsInternalEventAndStops() throws Exception {
+
+			final var rulesFile = tempDir.resolve("rules.js");
+
+			Files.writeString(rulesFile, "var broken = 1;");
+
+			final var receiver = new LogReceiver();
+			final var result = executeWithStdin("{\"MESSAGE\":\"first\"}\n",
+				"journal",
+				"-s", "Test",
+				"-h", "127.0.0.1",
+				"-p", Integer.toString(receiver.port()),
+				"--mac", "AA:BB:CC:DD:EE:FF",
+				"-r", rulesFile.toString());
+
+			receiver.close();
+
+			final var frames = receiver.frames();
+			final var event = frames.get(0);
+			final var eventMessage = frameMessage(event);
+			final var eventType = event.split(" ")[5];
+
+			assertThat(result.exitCode())
+				.isEqualTo(1);
+			assertThat(frames)
+				.hasSize(1);
+			assertThat(event)
+				.startsWith("<11>1 ");
+			assertThat(eventType)
+				.isEqualTo(qulog.journal.TYPE_RULES_LOAD_FAILED);
+			assertThat(eventMessage)
+				.contains("Failed to load rules file " + rulesFile)
+				.contains("has no 'filter' function");
+		}
+
+		@Test
+		void test_failedLoadAtStartPrintsInternalEventInDryRun() throws Exception {
+
+			final var rulesFile = tempDir.resolve("rules.js");
+
+			Files.writeString(rulesFile, "function filter( {");
+
+			final var result = executeWithStdin("",
+				"journal",
+				"-s", "Test",
+				"-h", "127.0.0.1",
+				"-p", "1",
+				"--mac", "AA:BB:CC:DD:EE:FF",
+				"-r", rulesFile.toString(),
+				"--dry-run");
+
+			assertThat(result.exitCode())
+				.isEqualTo(1);
+			assertThat(result.out())
+				.startsWith("<11>1 ")
+				.contains(" " + qulog.journal.TYPE_RULES_LOAD_FAILED + " ")
+				.contains("Failed to load rules file " + rulesFile);
+		}
+	}
+
+	@Nested
 	class LogLevelOrder {
 
 		static final String RULES_WITH_LEVEL = """
