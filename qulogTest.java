@@ -4702,6 +4702,45 @@ public class qulogTest {
 		}
 
 		@Test
+		void test_cursorSaveFailureSendsOneInternalEventForManyEntries() throws Exception {
+
+			final var cursorFile = tempDir
+				.resolve("missing")
+				.resolve("cursor");
+			final var filterBody = """
+				return {
+				  application: 'App',
+				};
+				""";
+			final var stdin = """
+				{"MESSAGE":"first","__CURSOR":"c1"}
+				{"MESSAGE":"second","__CURSOR":"c2"}
+				{"MESSAGE":"third","__CURSOR":"c3"}
+				""";
+
+			final var frames = sendJournalEntries(tempDir, filterBody, stdin, "--cursor-file", cursorFile.toString());
+			final var event = frames.get(1);
+			final var eventMessage = frameMessage(event);
+			final var eventType = event.split(" ")[5];
+
+			assertThat(frames)
+				.hasSize(4);
+			assertThat(frameMessage(frames.get(0)))
+				.isEqualTo("first");
+			assertThat(event)
+				.startsWith("<12>1 ");
+			assertThat(eventType)
+				.isEqualTo(qulog.journal.TYPE_CURSOR_SAVE_FAILED);
+			assertThat(eventMessage)
+				.startsWith("Failed to save journal cursor, some journal entries can be sent twice after a restart: ")
+				.contains("NoSuchFileException");
+			assertThat(frameMessage(frames.get(2)))
+				.isEqualTo("second");
+			assertThat(frameMessage(frames.get(3)))
+				.isEqualTo("third");
+		}
+
+		@Test
 		void test_firstOccurrenceIsReportedAtOnce() {
 
 			final var limiter = new RepeatedEventLimiter(Duration.ofMinutes(5));

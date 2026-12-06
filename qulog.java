@@ -443,12 +443,18 @@ class qulog {
 		static final String TYPE_UNKNOWN_LEVEL = "qulog-unknown-level";
 
 		/**
+		 * The message type of the internal event about the journal cursor which cannot be saved.
+		 */
+		static final String TYPE_CURSOR_SAVE_FAILED = "qulog-cursor-save-failed";
+
+		/**
 		 * Limit the internal events about problems which happen for each matching journal entry
 		 * (e.g. an error in the rules), so the problems are counted between the events.
 		 */
 		private final RepeatedEventLimiter entryFailures = new RepeatedEventLimiter(RepeatedEventLimiter.DEFAULT_INTERVAL);
 		private final RepeatedEventLimiter invalidResults = new RepeatedEventLimiter(RepeatedEventLimiter.DEFAULT_INTERVAL);
 		private final RepeatedEventLimiter unknownLevels = new RepeatedEventLimiter(RepeatedEventLimiter.DEFAULT_INTERVAL);
+		private final RepeatedEventLimiter cursorFailures = new RepeatedEventLimiter(RepeatedEventLimiter.DEFAULT_INTERVAL);
 
 		@ParentCommand
 		private qulog parent;
@@ -561,18 +567,11 @@ class qulog {
 
 					if (line.isTooLong()) {
 						skipTooLongLine(connection, cursor, line);
-						continue;
-					}
-
-					final var json = parse(line.text());
-					final var entry = toLogEntry(rules, json);
-
-					if (entry != null) {
-						send(connection, entry);
+					} else {
+						processLine(rules, connection, cursor, line);
 					}
 
 					sendRepeatedEvents(connection);
-					updateCursor(cursor, json);
 				}
 			} catch (IOException e) {
 				throw new RuntimeException(e);
@@ -622,6 +621,27 @@ class qulog {
 					parent.warn(this, "Failed to send event about rules file which cannot be loaded: " + sendError.getMessage());
 				}
 			}
+		}
+
+		/**
+		 * Process one journal line: apply the rules, send the log entry when the rules return it,
+		 * and remember the cursor of the processed journal entry.
+		 *
+		 * @param rules the filtering rules
+		 * @param connection the connection to the Log Receiver, null in the dry run
+		 * @param cursor the journal cursor, can be null
+		 * @param line the journal line
+		 */
+		private void processLine(final Rules rules, final LogReceiverConnection connection, final JournalCursor cursor, final JournalLine line) throws InterruptedException {
+
+			final var json = parse(line.text());
+			final var entry = toLogEntry(rules, json);
+
+			if (entry != null) {
+				send(connection, entry);
+			}
+
+			updateCursor(cursor, json);
 		}
 
 		/**
@@ -755,6 +775,9 @@ class qulog {
 			sendRepeatedEvent(connection, unknownLevels, LogLevel.WARNING, TYPE_UNKNOWN_LEVEL,
 				"Unknown log level in rules result, the journal priority is used",
 				"Unknown log level in rules result for %s journal entries");
+			sendRepeatedEvent(connection, cursorFailures, LogLevel.WARNING, TYPE_CURSOR_SAVE_FAILED,
+				"Failed to save journal cursor, some journal entries can be sent twice after a restart",
+				"Failed to save journal cursor %s times");
 		}
 
 		/**
@@ -960,8 +983,9 @@ class qulog {
 
 			try {
 				cursor.update(value.toString());
-			} catch (IOException e) {
+			} catch (final IOException e) {
 				parent.error(this, "Failed to save journal cursor to " + cursorFilePath, e);
+				cursorFailures.add(e.toString());
 			}
 		}
 
@@ -2437,7 +2461,7 @@ class JournalCursor implements AutoCloseable {
 
 	private final Path file;
 	private final Duration saveInterval;
-	private final Thread shutdownHook = new Thread(this::saveOnShutdown, "journal-cursor");
+	private final Thread shutdownHook = new Thread(this::saveOrPrintError, "journal-cursor");
 
 	private String cursor;
 	private String savedCursor;
@@ -2498,7 +2522,11 @@ class JournalCursor implements AutoCloseable {
 		lastSaveTime = Instant.now();
 	}
 
-	private void saveOnShutdown() {
+	/**
+	 * Save the cursor at the end, when the error cannot be passed to the caller (in the shutdown
+	 * hook), or must not stop the journal command (in {@link #close()}), so it is printed.
+	 */
+	private void saveOrPrintError() {
 		try {
 			save();
 		} catch (IOException e) {
@@ -2507,9 +2535,9 @@ class JournalCursor implements AutoCloseable {
 	}
 
 	@Override
-	public void close() throws IOException {
+	public void close() {
 
-		save();
+		saveOrPrintError();
 
 		try {
 			Runtime
