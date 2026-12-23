@@ -1202,6 +1202,62 @@ public class qulogTest {
 					.isFalse();
 			}
 		}
+
+		@Test
+		void test_dockerUpdateSuccessIsSentAsInfo() throws Exception {
+
+			final var json = json(
+				"SYSLOG_IDENTIFIER", "docker-update",
+				"MESSAGE", "Docker update succeeded: engine 29.10.2 (no update), compose 5.8.1 (no update)");
+
+			try (final var rules = new Rules(RULES_FILE)) {
+
+				final var result = rules.filter(json);
+				final var application = result.getString("application").orElseThrow();
+				final var level = result.getString("level").orElseThrow();
+
+				assertThat(application)
+					.isEqualTo("Docker Update");
+				assertThat(level)
+					.isEqualTo("info");
+			}
+		}
+
+		@Test
+		void test_dockerUpdateFailureIsSentAsError() throws Exception {
+
+			final var json = json(
+				"SYSLOG_IDENTIFIER", "docker-update",
+				"MESSAGE", "Docker update failed at line 394, exit code 127, command: \"ENGINE_CURRENT=$(engine_current)\"");
+
+			try (final var rules = new Rules(RULES_FILE)) {
+
+				final var result = rules.filter(json);
+				final var application = result.getString("application").orElseThrow();
+				final var level = result.getString("level").orElseThrow();
+
+				assertThat(application)
+					.isEqualTo("Docker Update");
+				assertThat(level)
+					.isEqualTo("error");
+			}
+		}
+
+		@Test
+		void test_dockerUpdateStepMessageIsIgnored() throws Exception {
+
+			final var json = json(
+				"SYSLOG_IDENTIFIER", "docker-update",
+				"MESSAGE", "engine: updating 28.5.1 -> 29.10.2");
+
+			try (final var rules = new Rules(RULES_FILE)) {
+
+				final var result = rules.filter(json);
+
+				assertThat(result.isNull())
+					.isTrue();
+			}
+		}
 	}
 
 	@Nested

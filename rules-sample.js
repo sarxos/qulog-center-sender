@@ -104,6 +104,24 @@ function filter() {
     };
   }
 
+  // rootless docker update results
+
+  if (isDockerUpdateSuccess($LOG)) {
+    return {
+      application: "Docker Update",
+      category: CAT_SERVICES,
+      level: INFO,
+    };
+  }
+
+  if (isDockerUpdateFailure($LOG)) {
+    return {
+      application: "Docker Update",
+      category: CAT_SERVICES,
+      level: ERROR,
+    };
+  }
+
   if (isFireholEvent($LOG)) {
     return {
       application: "FireHOL",
@@ -226,6 +244,26 @@ function isSSHFailedEvent(log) {
 
 function isBackupEvent(log) {
   return log?.SYSLOG_IDENTIFIER == 'backup.sh';
+}
+
+/**
+ * Is log created by docker-update.sh (rootless Docker update).
+ */
+function isDockerUpdateEvent(log) {
+  return log?.SYSLOG_IDENTIFIER == 'docker-update';
+}
+
+// "MESSAGE" : "Docker update succeeded: engine 29.10.2 (no update), compose 5.8.1 (no update)"
+function isDockerUpdateSuccess(log) {
+  return isDockerUpdateEvent(log) &&
+    log.MESSAGE?.startsWith("Docker update succeeded");
+}
+
+// "MESSAGE" : "Docker update failed with exit code 1: engine 29.10.2 -> 29.10.3 failed, ..."
+// "MESSAGE" : "Docker update failed at line 380, exit code 1, command: ..."
+function isDockerUpdateFailure(log) {
+  return isDockerUpdateEvent(log) &&
+    log.MESSAGE?.startsWith("Docker update failed");
 }
 
 function isFireholEvent(log) {
